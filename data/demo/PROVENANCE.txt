@@ -1,0 +1,1 @@
+All companies, quotations, amounts and documents in this folder are fictional and created by scripts/create_demo.py. extractions.json is an explicit offline demonstration fixture, not an independent evaluation answer key. Arbitrary PDFs use live model extraction. No real supplier endorsement, accuracy, savings or measured time reduction is claimed.

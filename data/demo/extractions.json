@@ -1,0 +1,588 @@
+{
+  "documents": [
+    "project-spec.pdf",
+    "voltedge.pdf",
+    "shaktiman.pdf",
+    "northstar.pdf"
+  ],
+  "scope": [
+    {
+      "id": "S-01",
+      "description": "Short-circuit rating of at least 65 kA",
+      "category": "technical",
+      "comparator": "gte",
+      "expected": "65",
+      "unit": "kA",
+      "must_have": true,
+      "trigger": "",
+      "source": {
+        "filename": "project-spec.pdf",
+        "page_index": 1,
+        "quote": "Switchgear shall have a short-circuit rating of at least 65 kA."
+      }
+    },
+    {
+      "id": "S-02",
+      "description": "Delivery to site",
+      "category": "service",
+      "comparator": "present",
+      "expected": null,
+      "unit": "",
+      "must_have": false,
+      "trigger": "",
+      "source": {
+        "filename": "project-spec.pdf",
+        "page_index": 1,
+        "quote": "Supplier shall deliver the equipment to site."
+      }
+    },
+    {
+      "id": "S-03",
+      "description": "Installation",
+      "category": "service",
+      "comparator": "present",
+      "expected": null,
+      "unit": "",
+      "must_have": false,
+      "trigger": "",
+      "source": {
+        "filename": "project-spec.pdf",
+        "page_index": 1,
+        "quote": "Supplier shall install the switchgear."
+      }
+    },
+    {
+      "id": "S-04",
+      "description": "Testing and commissioning",
+      "category": "service",
+      "comparator": "present",
+      "expected": null,
+      "unit": "",
+      "must_have": false,
+      "trigger": "",
+      "source": {
+        "filename": "project-spec.pdf",
+        "page_index": 1,
+        "quote": "Supplier shall perform testing and commissioning."
+      }
+    },
+    {
+      "id": "S-05",
+      "description": "Five-year warranty",
+      "category": "commercial",
+      "comparator": "gte",
+      "expected": "5",
+      "unit": "years",
+      "must_have": false,
+      "trigger": "",
+      "source": {
+        "filename": "project-spec.pdf",
+        "page_index": 1,
+        "quote": "Supplier shall provide a warranty of at least 5 years."
+      }
+    },
+    {
+      "id": "S-06",
+      "description": "Arrival within 24 weeks of purchase order",
+      "category": "schedule",
+      "comparator": "lte",
+      "expected": "24",
+      "unit": "weeks",
+      "must_have": true,
+      "trigger": "purchase order",
+      "source": {
+        "filename": "project-spec.pdf",
+        "page_index": 1,
+        "quote": "Equipment shall arrive within 24 weeks from purchase order."
+      }
+    }
+  ],
+  "bids": [
+    {
+      "id": "voltedge",
+      "filename": "voltedge.pdf",
+      "facts": [
+        {
+          "id": "voltedge-F001",
+          "attribute": "vendor",
+          "kind": "vendor",
+          "scope_status": "included",
+          "value_text": "VoltEdge Power",
+          "unit": "",
+          "trigger": "",
+          "source": {
+            "filename": "voltedge.pdf",
+            "page_index": 1,
+            "quote": "VoltEdge Power"
+          }
+        },
+        {
+          "id": "voltedge-F002",
+          "attribute": "package_total",
+          "kind": "price",
+          "scope_status": "included",
+          "value_text": "82,00,000",
+          "unit": "INR",
+          "trigger": "",
+          "source": {
+            "filename": "voltedge.pdf",
+            "page_index": 1,
+            "quote": "Total package price: INR 82,00,000."
+          }
+        },
+        {
+          "id": "voltedge-F003",
+          "attribute": "short_circuit_rating",
+          "kind": "numeric",
+          "scope_status": "included",
+          "value_text": "65",
+          "unit": "kA",
+          "trigger": "",
+          "source": {
+            "filename": "voltedge.pdf",
+            "page_index": 2,
+            "quote": "Short-circuit rating: 65 kA."
+          }
+        },
+        {
+          "id": "voltedge-F004",
+          "attribute": "delivery",
+          "kind": "service",
+          "scope_status": "included",
+          "value_text": "Delivery to site",
+          "unit": "",
+          "trigger": "",
+          "source": {
+            "filename": "voltedge.pdf",
+            "page_index": 2,
+            "quote": "Delivery to site is included."
+          }
+        },
+        {
+          "id": "voltedge-F005",
+          "attribute": "installation_and_testing",
+          "kind": "service",
+          "scope_status": "excluded",
+          "value_text": "Installation, testing and commissioning",
+          "unit": "",
+          "trigger": "",
+          "source": {
+            "filename": "voltedge.pdf",
+            "page_index": 4,
+            "quote": "Installation, testing and commissioning by others."
+          }
+        },
+        {
+          "id": "voltedge-F006",
+          "attribute": "warranty",
+          "kind": "numeric",
+          "scope_status": "included",
+          "value_text": "5",
+          "unit": "years",
+          "trigger": "",
+          "source": {
+            "filename": "voltedge.pdf",
+            "page_index": 2,
+            "quote": "Warranty: 5 years."
+          }
+        },
+        {
+          "id": "voltedge-F007",
+          "attribute": "lead_time",
+          "kind": "numeric",
+          "scope_status": "included",
+          "value_text": "18",
+          "unit": "weeks",
+          "trigger": "purchase order",
+          "source": {
+            "filename": "voltedge.pdf",
+            "page_index": 3,
+            "quote": "Lead time: 18 weeks from purchase order."
+          }
+        }
+      ],
+      "commercial_issues": [],
+      "issues": []
+    },
+    {
+      "id": "shaktiman",
+      "filename": "shaktiman.pdf",
+      "facts": [
+        {
+          "id": "shaktiman-F001",
+          "attribute": "vendor",
+          "kind": "vendor",
+          "scope_status": "included",
+          "value_text": "Shaktiman Electricals",
+          "unit": "",
+          "trigger": "",
+          "source": {
+            "filename": "shaktiman.pdf",
+            "page_index": 1,
+            "quote": "Shaktiman Electricals"
+          }
+        },
+        {
+          "id": "shaktiman-F002",
+          "attribute": "package_total",
+          "kind": "price",
+          "scope_status": "included",
+          "value_text": "90,00,000",
+          "unit": "INR",
+          "trigger": "",
+          "source": {
+            "filename": "shaktiman.pdf",
+            "page_index": 1,
+            "quote": "Total package price: INR 90,00,000."
+          }
+        },
+        {
+          "id": "shaktiman-F003",
+          "attribute": "short_circuit_rating",
+          "kind": "numeric",
+          "scope_status": "included",
+          "value_text": "65",
+          "unit": "kA",
+          "trigger": "",
+          "source": {
+            "filename": "shaktiman.pdf",
+            "page_index": 2,
+            "quote": "Short-circuit rating: 65 kA."
+          }
+        },
+        {
+          "id": "shaktiman-F004",
+          "attribute": "delivery",
+          "kind": "service",
+          "scope_status": "included",
+          "value_text": "Delivery to site",
+          "unit": "",
+          "trigger": "",
+          "source": {
+            "filename": "shaktiman.pdf",
+            "page_index": 2,
+            "quote": "Delivery to site is included."
+          }
+        },
+        {
+          "id": "shaktiman-F005",
+          "attribute": "installation",
+          "kind": "service",
+          "scope_status": "included",
+          "value_text": "Installation",
+          "unit": "",
+          "trigger": "",
+          "source": {
+            "filename": "shaktiman.pdf",
+            "page_index": 2,
+            "quote": "Installation is included."
+          }
+        },
+        {
+          "id": "shaktiman-F006",
+          "attribute": "testing",
+          "kind": "service",
+          "scope_status": "included",
+          "value_text": "Testing and commissioning",
+          "unit": "",
+          "trigger": "",
+          "source": {
+            "filename": "shaktiman.pdf",
+            "page_index": 2,
+            "quote": "Testing and commissioning are included."
+          }
+        },
+        {
+          "id": "shaktiman-F007",
+          "attribute": "lead_time",
+          "kind": "numeric",
+          "scope_status": "included",
+          "value_text": "20",
+          "unit": "weeks",
+          "trigger": "purchase order",
+          "source": {
+            "filename": "shaktiman.pdf",
+            "page_index": 3,
+            "quote": "Lead time: 20 weeks from purchase order."
+          }
+        }
+      ],
+      "commercial_issues": [],
+      "issues": []
+    },
+    {
+      "id": "northstar",
+      "filename": "northstar.pdf",
+      "facts": [
+        {
+          "id": "northstar-F001",
+          "attribute": "vendor",
+          "kind": "vendor",
+          "scope_status": "included",
+          "value_text": "Northstar Switchgear",
+          "unit": "",
+          "trigger": "",
+          "source": {
+            "filename": "northstar.pdf",
+            "page_index": 1,
+            "quote": "Northstar Switchgear"
+          }
+        },
+        {
+          "id": "northstar-F002",
+          "attribute": "package_total",
+          "kind": "price",
+          "scope_status": "included",
+          "value_text": "96,00,000",
+          "unit": "INR",
+          "trigger": "",
+          "source": {
+            "filename": "northstar.pdf",
+            "page_index": 1,
+            "quote": "Total package price: INR 96,00,000."
+          }
+        },
+        {
+          "id": "northstar-F003",
+          "attribute": "short_circuit_rating",
+          "kind": "numeric",
+          "scope_status": "included",
+          "value_text": "65",
+          "unit": "kA",
+          "trigger": "",
+          "source": {
+            "filename": "northstar.pdf",
+            "page_index": 2,
+            "quote": "Short-circuit rating: 65 kA."
+          }
+        },
+        {
+          "id": "northstar-F004",
+          "attribute": "delivery",
+          "kind": "service",
+          "scope_status": "included",
+          "value_text": "Delivery to site",
+          "unit": "",
+          "trigger": "",
+          "source": {
+            "filename": "northstar.pdf",
+            "page_index": 2,
+            "quote": "Delivery to site is included."
+          }
+        },
+        {
+          "id": "northstar-F005",
+          "attribute": "installation",
+          "kind": "service",
+          "scope_status": "included",
+          "value_text": "Installation",
+          "unit": "",
+          "trigger": "",
+          "source": {
+            "filename": "northstar.pdf",
+            "page_index": 2,
+            "quote": "Installation is included."
+          }
+        },
+        {
+          "id": "northstar-F006",
+          "attribute": "testing",
+          "kind": "service",
+          "scope_status": "included",
+          "value_text": "Testing and commissioning",
+          "unit": "",
+          "trigger": "",
+          "source": {
+            "filename": "northstar.pdf",
+            "page_index": 2,
+            "quote": "Testing and commissioning are included."
+          }
+        },
+        {
+          "id": "northstar-F007",
+          "attribute": "warranty",
+          "kind": "numeric",
+          "scope_status": "included",
+          "value_text": "5",
+          "unit": "years",
+          "trigger": "",
+          "source": {
+            "filename": "northstar.pdf",
+            "page_index": 2,
+            "quote": "Warranty: 5 years."
+          }
+        },
+        {
+          "id": "northstar-F008",
+          "attribute": "lead_time",
+          "kind": "numeric",
+          "scope_status": "included",
+          "value_text": "26",
+          "unit": "weeks",
+          "trigger": "purchase order",
+          "source": {
+            "filename": "northstar.pdf",
+            "page_index": 3,
+            "quote": "Lead time: 26 weeks from purchase order."
+          }
+        }
+      ],
+      "commercial_issues": [],
+      "issues": []
+    }
+  ],
+  "matches": [
+    {
+      "bid_id": "voltedge",
+      "matches": [
+        {
+          "scope_item_id": "S-01",
+          "fact_ids": [
+            "voltedge-F003"
+          ]
+        },
+        {
+          "scope_item_id": "S-02",
+          "fact_ids": [
+            "voltedge-F004"
+          ]
+        },
+        {
+          "scope_item_id": "S-03",
+          "fact_ids": [
+            "voltedge-F005"
+          ]
+        },
+        {
+          "scope_item_id": "S-04",
+          "fact_ids": [
+            "voltedge-F005"
+          ]
+        },
+        {
+          "scope_item_id": "S-05",
+          "fact_ids": [
+            "voltedge-F006"
+          ]
+        },
+        {
+          "scope_item_id": "S-06",
+          "fact_ids": [
+            "voltedge-F007"
+          ]
+        }
+      ]
+    },
+    {
+      "bid_id": "shaktiman",
+      "matches": [
+        {
+          "scope_item_id": "S-01",
+          "fact_ids": [
+            "shaktiman-F003"
+          ]
+        },
+        {
+          "scope_item_id": "S-02",
+          "fact_ids": [
+            "shaktiman-F004"
+          ]
+        },
+        {
+          "scope_item_id": "S-03",
+          "fact_ids": [
+            "shaktiman-F005"
+          ]
+        },
+        {
+          "scope_item_id": "S-04",
+          "fact_ids": [
+            "shaktiman-F006"
+          ]
+        },
+        {
+          "scope_item_id": "S-05",
+          "fact_ids": []
+        },
+        {
+          "scope_item_id": "S-06",
+          "fact_ids": [
+            "shaktiman-F007"
+          ]
+        }
+      ]
+    },
+    {
+      "bid_id": "northstar",
+      "matches": [
+        {
+          "scope_item_id": "S-01",
+          "fact_ids": [
+            "northstar-F003"
+          ]
+        },
+        {
+          "scope_item_id": "S-02",
+          "fact_ids": [
+            "northstar-F004"
+          ]
+        },
+        {
+          "scope_item_id": "S-03",
+          "fact_ids": [
+            "northstar-F005"
+          ]
+        },
+        {
+          "scope_item_id": "S-04",
+          "fact_ids": [
+            "northstar-F006"
+          ]
+        },
+        {
+          "scope_item_id": "S-05",
+          "fact_ids": [
+            "northstar-F007"
+          ]
+        },
+        {
+          "scope_item_id": "S-06",
+          "fact_ids": [
+            "northstar-F008"
+          ]
+        }
+      ]
+    }
+  ],
+  "inputs": {
+    "currency": "INR",
+    "basis_confirmed": true,
+    "actor": "Demo estimator",
+    "adjustments": [
+      {
+        "bid_id": "voltedge",
+        "scope_item_id": "S-03",
+        "amount": "1000000",
+        "included_allowance": "0",
+        "pricing_group": "installation",
+        "reason": "Fictional user installation estimate"
+      },
+      {
+        "bid_id": "voltedge",
+        "scope_item_id": "S-04",
+        "amount": "300000",
+        "included_allowance": "0",
+        "pricing_group": "testing",
+        "reason": "Fictional user testing estimate"
+      },
+      {
+        "bid_id": "shaktiman",
+        "scope_item_id": "S-05",
+        "amount": "200000",
+        "included_allowance": "0",
+        "pricing_group": "warranty",
+        "reason": "Fictional user warranty estimate"
+      }
+    ]
+  }
+}
