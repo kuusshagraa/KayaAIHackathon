@@ -68,11 +68,39 @@ def _stems(text: str) -> set[str]:
     return out
 
 
-def subject_overlap(s: ScopeItem, f: Fact) -> bool:
-    """Whether the fact mentions the requirement's subject at all (shared content stem)."""
+# Context words say where or for what a service is delivered, not what it is: "site survey"
+# and "site installation" share "site" but are different services.
+_CONTEXT = {w[:5] for w in """site field area room plant project equipment assembly assemblies package
+system systems panel panels lineup lineups unit units building location premises works final electrical
+mechanical main base offered standard during after before following required complete""".split()}
+
+
+def subject_stems(s: ScopeItem) -> set[str]:
     need = _stems(s.description) | _stems(s.source.quote) | _stems(s.trigger)
+    return (need - _CONTEXT) or need
+
+
+def subject_overlap(s: ScopeItem, f: Fact) -> bool:
+    """Whether the fact mentions the requirement's subject: a shared stem other than a context word."""
+    need = subject_stems(s)
     have = _stems(f.attribute) | _stems(f.value_text) | _stems(f.source.quote)
     return not need or bool(need & have)
+
+
+_LIMITED_SERVICE = re.compile(r"\b(supervision|supervisory|supervise\w*|assistance|assist|advisory|advice|guidance|"
+                              r"oversight|attendance|witness\w*|technical support|only|solely|limited to|partial\w*)\b")
+
+
+def limited_service(s: ScopeItem, quote: str) -> str | None:
+    """A limiting cue in the offer that the requirement itself does not use.
+
+    "Installation supervision is included" does not offer installation; "only" or "limited to"
+    narrows it. Returns the cue so the reviewer sees why the cell is qualified."""
+    required = normalize(f"{s.description} {s.source.quote}")
+    for m in _LIMITED_SERVICE.finditer(normalize(quote)):
+        if not re.search(r"\b" + re.escape(m.group(1)[:6]), required):
+            return m.group(1)
+    return None
 
 
 TOPIC_MISMATCH = "Linked evidence does not mention this requirement's subject"
@@ -100,6 +128,20 @@ def precedence_covers(p: PrecedenceClause, f: Fact) -> bool:
 _CLAUSE_CUE = re.compile(r"\b(shall|must|is required|are required|required to|at least|not less than|minimum|maximum|not exceed)\b")
 
 
+_CLAUSE_ID = re.compile(r"^(?:[A-Z]{1,4}[-.]?\d+(?:\.\d+)*[.:)]?|\(?\d+(?:\.\d+)*[.:)]?|\(?[a-z]\))\s+")
+
+
+def _covers(cited: list[str], sentence: list[str]) -> bool:
+    """A cited quote covers a sentence if either contains the other or they share at least 80% of words."""
+    quote, text = " ".join(cited), " ".join(sentence)
+    if quote in text or text in quote:
+        return True
+    a, b = set(cited), set(sentence)
+    numbers = lambda ws: {w for w in ws if w[0].isdigit()}
+    # Similar wording with a different value ("65 kA" vs "50 kA") is a different requirement.
+    return numbers(a) == numbers(b) and len(a & b) >= 0.8 * min(len(a), len(b))
+
+
 def uncovered_clauses(spec_docs: list[Document], scope: list[ScopeItem], limit: int = 12) -> list[str]:
     """Readable requirement-like sentences on spec pages that no extracted requirement cites.
 
@@ -112,11 +154,12 @@ def uncovered_clauses(spec_docs: list[Document], scope: list[ScopeItem], limit: 
             if not p.readable:
                 continue
             for sentence in re.split(r"(?<=[.;:])\s+|\n+", p.text):
-                w = words(sentence)
-                if len(w) < 4 or not _CLAUSE_CUE.search(normalize(sentence)):
+                # Table cells and clause numbers ("MUST HAVE | R07 The assembly shall ...") are not wording.
+                body = _CLAUSE_ID.sub("", sentence.split("|")[-1].strip())
+                w = words(body)
+                if len(w) < 4 or not _CLAUSE_CUE.search(normalize(body)):
                     continue
-                joined = " ".join(w)
-                if any(" ".join(c) in joined or joined in " ".join(c) for c in cited if c):
+                if any(_covers(c, w) for c in cited if c):
                     continue
                 found.append(f"{d.name} p{p.number}: \"{sentence.strip()[:140]}\"")
                 if len(found) >= limit:

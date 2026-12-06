@@ -199,12 +199,16 @@ def scope_from_rows(rows,original,spec_docs):
 overview,review,evidence,exports=st.tabs(["Comparison overview","Review & recalculate","Source evidence","Exports & run details"])
 
 def matrix_rows():
+    approved={(a.bid_id,a.scope_item_id) for a in report.inputs.interpretation_approvals}
+    # Must-have "meets" that rests only on a semantic match stays visibly unconfirmed until a reviewer approves it.
+    pending={(c.bid_id,c.scope_item_id) for b in report.bids for c in critical_semantic_cells(report.scope,report.matrix,b.id)
+             if not c.human_reviewed and (c.bid_id,c.scope_item_id) not in approved}
     rows=[]
     for s in report.scope:
         row={"ID":s.id,"Requirement":s.description}
         for t in report.totals:
             c=next(c for c in report.matrix if c.scope_item_id==s.id and c.bid_id==t.bid_id)
-            row[t.vendor]=f"{c.scope_status.replace('_',' ')} · {c.compliance_status}"
+            row[t.vendor]=f"{c.scope_status.replace('_',' ')} · {c.compliance_status}"+(" (unconfirmed)" if (c.bid_id,c.scope_item_id) in pending else "")
         rows.append(row)
     return rows
 

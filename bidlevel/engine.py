@@ -10,7 +10,7 @@ from .schemas import (Adjustment, AuditEvent, Bid, BidMatches, BidTotal, Cell, C
 from .verify import (NOT_A_TOTAL, stated_measure, partial_scope, validity_date, EXCLUSION_CUE, anchor_from_text, negated_in_quote, counted_quantity, scaled_amount, convert_unit, dates_in, normalize, parse_date, parse_number,
                      requirement_day_basis, silence_like, text_matches, unit_in_quote, usable, verify_fact, verify_source,
                      words, working_day_basis, _contains_sequence)
-from .gates import (TOPIC_MISMATCH, comparator_conflict, precedence_covers, scope_fingerprint, subject_overlap,
+from .gates import (TOPIC_MISMATCH, comparator_conflict, limited_service, precedence_covers, scope_fingerprint, subject_overlap,
                     uncovered_clauses, unread_spec_pages)
 
 
@@ -208,6 +208,11 @@ def evaluate_cell(s: ScopeItem, b: Bid, ids: list[str], checks: dict[str, Eviden
         return cell("qualified", "unknown", "Offer has a condition or different basis requiring review.")
 
     if mode == "present":
+        limited = [(f, cue) for f in governing for cue in [limited_service(s, f.source.quote)] if cue]
+        if limited:
+            f, cue = limited[0]
+            return cell("qualified", "unknown", f"The offer is narrower than the requirement (\"{cue}\", {f.id} "
+                        f"p{f.source.page_index}): it may cover only part of this scope. Confirm what is included.")
         return cell("included", "meets", "Matched evidence states this scope is included.")
     if mode == "unstructured":
         issues.append("Requirement has no structured criterion; compare manually.")

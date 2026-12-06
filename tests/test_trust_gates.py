@@ -198,3 +198,51 @@ def test_mcp_extraction_tools_return_checked_drafts():
         update={"id": "1-x", "source": src(docs[1], "A quote that is not on the page.")})]})
     bd = bid_draft(docs[1], bad)
     assert bd.failed_fact_ids == ["1-x"] and bd.review_required
+
+
+# ------------------------------------------------------------------ second judge review
+
+def test_shared_context_word_is_not_a_subject_match():
+    docs, scope, bids, matches = package(bid_line="Site survey is included.")
+    r = build_report(docs, scope, bids, matches, inputs(scope, approve=True, interpretations=("b1", "b2")))
+    assert all(c.compliance_status == "unknown" and c.issues for c in r.matrix)
+    assert r.decision.status == "withheld" and not unsafe(r)
+
+
+@pytest.mark.parametrize("line", ["Site installation supervision is included.",
+                                  "Installation assistance only is included.",
+                                  "Site installation is included, limited to the ground floor."])
+def test_limited_service_offer_is_qualified(line):
+    docs, scope, bids, matches = package(bid_line=line)
+    r = build_report(docs, scope, bids, matches, inputs(scope, approve=True, interpretations=("b1", "b2")))
+    assert all(c.scope_status == "qualified" and c.compliance_status == "unknown" for c in r.matrix)
+    assert r.decision.status != "preferred"
+
+
+def test_limiting_word_already_in_requirement_is_not_a_limit():
+    req = "Provide installation supervision by the manufacturer."
+    spec = doc("spec", [req])
+    s = ScopeItem(id="S-01", description=req, category="service", comparator="present", must_have=True, source=src(spec, req))
+    from bidlevel.engine import evaluate_cell
+    from bidlevel.verify import verify_fact
+    d = doc("bid1", ["Installation supervision is included."])
+    f = Fact(id="f", attribute="installation supervision", kind="service", scope_status="included",
+             value_text="Installation supervision is included.", requirement_ids=["S-01"],
+             source=src(d, "Installation supervision is included."))
+    b = Bid(id="b1", document_id=d.id, facts=[f])
+    c = evaluate_cell(s, b, ["f"], {"f": verify_fact(f, {d.id: d})}, True, d)
+    assert (c.scope_status, c.compliance_status) == ("included", "meets")
+
+
+def test_numbered_and_tabled_clauses_count_as_covered():
+    spec = doc("spec", ["R07 The offered base assembly shall be UL 891 listed;\n"
+                        "MUST HAVE | The offered base assembly shall be UL 891 listed;\n"
+                        "3.2 The short-circuit rating shall be at least 50 kA."])
+    q = "The offered base assembly shall be UL 891 listed"
+    s = ScopeItem(id="S-01", description="UL 891", category="technical", comparator="eq", expected_text="UL 891 listed",
+                  source=src(spec, q))
+    left = uncovered_clauses([spec], [s])
+    assert len(left) == 1 and "50 kA" in left[0]  # only the genuinely uncited clause remains
+    s65 = ScopeItem(id="S-02", description="rating", category="technical", comparator="gte", expected=Decimal(65),
+                    unit="kA", source=src(spec, "The short-circuit rating shall be at least 50 kA."))
+    assert uncovered_clauses([spec], [s, s65]) == []
