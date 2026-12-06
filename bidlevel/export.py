@@ -19,7 +19,7 @@ def workbook_bytes(report: Report) -> bytes:
     for row in [["BidLevel reviewed snapshot", report.project], ["Mode",report.mode], ["Run ID",report.run_id],
                 ["Report version",report.report_version], ["Decision",report.decision.status],
                 ["Candidate", vendors.get(report.decision.candidate_bid_id, "Withheld")],
-                ["Evidence readiness (uncalibrated)",report.decision.score],
+                ["Coverage & review completion (not a correctness probability)",report.decision.score],
                 ["Important", "Estimates are not supplier quotations. Recalculate in the app after edits."],
                 [], ["Supplier","Base","Known adjustments","Known subtotal","Complete total","Scenario total","Unpriced gaps","Eligibility",
                       "Quoted currency","Quoted base","FX basis","Tax basis","Preserved price branches","Unelected options","Unread governing terms",
@@ -40,12 +40,12 @@ def workbook_bytes(report: Report) -> bytes:
     for issue in report.decision.blockers:
         summary.append(["Review",literal(issue)])
     grid=wb.create_sheet("Leveling Grid")
-    grid.append(["Requirement","Description","Supplier","Scope","Compliance","Evidence IDs","Rationale","Issues","Absence basis","Superseded evidence","Unelected alternates"])
+    grid.append(["Requirement","Description","Supplier","Scope","Compliance","Evidence IDs","Rationale","Issues","Absence basis","Superseded evidence","Unelected alternates","Evidence support"])
     colors={"meets":"D9F0E8","deviates":"F9D9D9","unknown":"FFF0C9","not_applicable":"E9EDF2"}
     for c in report.matrix:
         grid.append([literal(c.scope_item_id),literal(spec[c.scope_item_id]),literal(vendors[c.bid_id]),c.scope_status,c.compliance_status,
                      literal(", ".join(c.evidence_ids)),literal(c.rationale),literal("; ".join(c.issues)),c.absence_basis,
-                     literal(", ".join(c.superseded_ids)),literal(", ".join(c.alternate_ids))])
+                     literal(", ".join(c.superseded_ids)),literal(", ".join(c.alternate_ids)),c.support])
         grid.cell(grid.max_row,5).fill=PatternFill("solid",fgColor=colors[c.compliance_status])
     evidence=wb.create_sheet("Evidence")
     evidence.append(["ID","Document","SHA-256","Physical page","Exact quote","Location check","Value check","Issues"])

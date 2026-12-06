@@ -160,8 +160,8 @@ cols=st.columns(4)
 cols[0].metric("SUPPLIERS",str(len(report.bids)))
 cols[1].metric("REQUIREMENTS",str(len(report.scope)))
 cols[2].metric("UNPRICED GAPS",str(sum(len(t.unpriced_gaps) for t in report.totals)))
-cols[3].metric("EVIDENCE READINESS",f"{decision.score:.0%}",help="Uncalibrated indicator: mean of source/value pass rate, resolved matrix-cell rate and completed review gates (baseline approval, must-have match confirmations). This is not a probability of correctness.")
-st.caption("Evidence readiness is an uncalibrated check-coverage indicator, not a probability that the recommendation is correct.")
+cols[3].metric("COVERAGE & REVIEW",f"{decision.score:.0%}",help="Mean of source/value check pass rate, resolved matrix-cell rate and completed review gates (baseline approval, material match confirmations). It measures coverage and review completion, not whether the recommendation is correct.")
+st.caption("Coverage & review measures how much was checked and reviewed. It is not a probability that the recommendation is correct.")
 
 def scope_from_rows(rows,original,spec_docs):
     """Typed requirement list from the review editor. Existing rows keep their other fields; new rows need a spec quote."""
@@ -199,7 +199,7 @@ def scope_from_rows(rows,original,spec_docs):
 overview,review,evidence,exports=st.tabs(["Comparison overview","Review & recalculate","Source evidence","Exports & run details"])
 
 def matrix_rows():
-    approved={(a.bid_id,a.scope_item_id) for a in report.inputs.interpretation_approvals}
+    fingerprints={(c.bid_id,c.scope_item_id):c.interpretation_fingerprint for c in report.matrix}; approved={(a.bid_id,a.scope_item_id) for a in report.inputs.interpretation_approvals if a.fingerprint and a.fingerprint==fingerprints.get((a.bid_id,a.scope_item_id))}
     # Must-have "meets" that rests only on a semantic match stays visibly unconfirmed until a reviewer approves it.
     pending={(c.bid_id,c.scope_item_id) for b in report.bids for c in critical_semantic_cells(report.scope,report.matrix,b.id)
              if not c.human_reviewed and (c.bid_id,c.scope_item_id) not in approved}
@@ -363,9 +363,9 @@ with review:
         still_valid=approval is not None and approval.scope_fingerprint==report.decision.scope_fingerprint
         approve_baseline=st.checkbox("I checked this requirement list against the specification: comparators, values and units are right and nothing is missing",value=still_valid)
         unread_reviewed=st.checkbox("I reviewed the unreadable specification pages and added what they require",value=bool(still_valid and approval.unread_pages_reviewed)) if unread_spec else False
-        st.markdown("##### 7 · Confirm must-have matches")
+        st.markdown("##### 7 · Confirm material matches (must-have or cost-bearing)")
         facts_by_id={f.id:f for b in report.bids for f in b.facts}
-        approved={(a.bid_id,a.scope_item_id) for a in report.inputs.interpretation_approvals}
+        fingerprints={(c.bid_id,c.scope_item_id):c.interpretation_fingerprint for c in report.matrix}; approved={(a.bid_id,a.scope_item_id) for a in report.inputs.interpretation_approvals if a.fingerprint and a.fingerprint==fingerprints.get((a.bid_id,a.scope_item_id))}
         semantic=[c for b in report.bids for c in critical_semantic_cells(report.scope,report.matrix,b.id)]
         if semantic:
             st.caption("The quote for each row was found on its page, but whether it really means the requirement is met is a judgement. Tick only after reading the quote.")
@@ -377,7 +377,7 @@ with review:
                                            column_config={"bid_id":None,"scope_item_id":None,"Supplier quote":st.column_config.TextColumn(width="large")})
         else:
             interpretations=pd.DataFrame()
-            st.caption("No must-have requirement is met only through a semantic match.")
+            st.caption("No must-have or cost-bearing requirement is met only through a semantic match.")
         with st.expander("Correct a scope/compliance classification"):
             st.caption("A human correction is logged; failed evidence and unread-page blockers remain visible. This is not an automatic waiver.")
             edit_options=[f"{c.bid_id} / {c.scope_item_id}" for c in report.matrix]
@@ -440,7 +440,8 @@ with review:
             if changed and len(criticality_reason.strip())<3:raise ValueError("Add a reason for the requirement change.")
             baseline=BaselineApproval(approved_by=actor,reason=criticality_reason.strip() if len(criticality_reason.strip())>=3 else "Requirement list checked against the specification",
                                       scope_fingerprint=scope_fingerprint(scope),unread_pages_reviewed=bool(unread_reviewed)) if approve_baseline else None
-            interpretation_approvals=[InterpretationApproval(bid_id=r["bid_id"],scope_item_id=r["scope_item_id"],approved_by=actor,reason="Supplier quote read and confirmed in review")
+            interpretation_approvals=[InterpretationApproval(bid_id=r["bid_id"],scope_item_id=r["scope_item_id"],approved_by=actor,reason="Supplier quote read and confirmed in review",
+                                                             fingerprint=next(c.interpretation_fingerprint for c in report.matrix if (c.bid_id,c.scope_item_id)==(r["bid_id"],r["scope_item_id"])))
                                       for r in interpretations.to_dict("records") if r.get("Confirm")==True]
             inputs=report.inputs.model_copy(update=dict(basis_confirmed=confirmed,actor=actor,adjustments=adjustment_inputs,overrides=overrides,
                                                         owner_estimates=owner_estimates,allowance_confirmations=confirmations,
@@ -463,7 +464,7 @@ with evidence:
     bid_id=c1.selectbox("Supplier",[b.id for b in report.bids],format_func=lambda x:totals[x].vendor)
     scope_id=c2.selectbox("Requirement",[s.id for s in report.scope],format_func=lambda x:f"{x} · {scope_by_id[x].description}")
     cell=next(c for c in report.matrix if c.bid_id==bid_id and c.scope_item_id==scope_id)
-    st.write(f"**{cell.scope_status.replace('_',' ').title()} · Compliance: {cell.compliance_status}**")
+    st.write(f"**{cell.scope_status.replace('_',' ').title()} · Compliance: {cell.compliance_status} · Evidence: {cell.support}**")
     st.caption(cell.rationale)
     sources=[("Specification",scope_by_id[scope_id].source,report.checks[scope_id])]
     facts={f.id:f for b in report.bids for f in b.facts}

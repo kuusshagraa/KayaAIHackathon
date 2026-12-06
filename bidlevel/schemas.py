@@ -110,10 +110,17 @@ class Fact(Record):
 
 
 class PrecedenceClause(Record):
-    """A verified statement that one part of a bid supersedes another."""
+    """A statement that one part of a bid supersedes another.
+
+    The engine reads the replacing/replaced revisions, replaced subjects and exempted subjects
+    from the quote itself; these optional extracted fields can only narrow that reading."""
     id: str
     summary: str
     source: Source
+    replacing_revision: str = ""
+    replaced_revision: str = ""
+    subjects: list[str] = Field(default_factory=list)
+    excluded_subjects: list[str] = Field(default_factory=list)
 
 
 class UnreadDependency(Record):
@@ -166,6 +173,9 @@ class Cell(Record):
     absence_basis: AbsenceBasis = ""
     superseded_ids: list[str] = Field(default_factory=list)
     alternate_ids: list[str] = Field(default_factory=list)
+    # How far the quoted evidence itself supports this cell's conclusion.
+    support: Literal["supported", "contradicted", "partial", "insufficient"] = "insufficient"
+    interpretation_fingerprint: str = ""
 
 
 class AdjustmentInput(Record):
@@ -250,11 +260,15 @@ class BaselineApproval(Record):
 
 
 class InterpretationApproval(Record):
-    """A reviewer's confirmation that the linked evidence really supports a cell's conclusion."""
+    """A reviewer's confirmation that the linked evidence really supports a cell's conclusion.
+
+    Bound to the cell's interpretation fingerprint (requirement content, supplier document hash,
+    linked evidence and copied values, scope/compliance reading). Any change reopens review."""
     bid_id: str
     scope_item_id: str
     approved_by: str = Field(min_length=1)
     reason: str = Field(min_length=3)
+    fingerprint: str = ""
 
 
 class ComparisonInputs(Record):

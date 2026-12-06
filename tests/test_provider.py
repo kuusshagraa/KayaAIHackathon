@@ -1,4 +1,5 @@
 """Real SDK response/config types, mocked transport: no keys or paid requests."""
+import json
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -231,6 +232,57 @@ def test_thinking_tokens_are_included_in_user_price_estimate(transport,monkeypat
     assert Decimal(provider.stats["cost_usd"])==Decimal("0.00015")
 
 
+def package_replies(fixture):
+    """Mocked model replies for scope, then extract+match for the first two fixture bids."""
+    scope_draft={"requirements":[dict(description=s.description,category=s.category,comparator=s.comparator,
+                                     expected=str(s.expected) if s.expected is not None else None,unit=s.unit,
+                                     must_have=s.must_have,trigger=s.trigger,cost_bearing=s.cost_bearing,
+                                     page_index=s.source.page_index,quote=s.source.quote)
+                                 for s in fixture.scope]}
+    replies=[response(ScopeDraft.model_validate(scope_draft).model_dump_json())]
+    for i,bid in enumerate(fixture.bids[:2],1):
+        draft={"facts":[dict(attribute=f.attribute,kind=f.kind,scope_status=f.scope_status,value_text=f.value_text,
+                             unit=f.unit,trigger=f.trigger,page_index=f.source.page_index,quote=f.source.quote) for f in bid.facts],
+               "commercial_issues":bid.commercial_issues}
+        match=fixture.matches[i-1].model_copy(deep=True)
+        ids={f.id:f"bid-{i}-F{j:03d}" for j,f in enumerate(bid.facts,1)}
+        for m in match.matches:m.fact_ids=[ids[f] for f in m.fact_ids]
+        replies.extend([response(BidDraft.model_validate(draft).model_dump_json()),
+                        response(MatchDraft(matches=match.matches).model_dump_json())])
+    inputs=fixture.inputs.model_copy(deep=True)
+    for a in inputs.adjustments:a.bid_id={"voltedge":"bid-1","shaktiman":"bid-2"}[a.bid_id]
+    return replies,inputs
+
+
+def test_failed_run_resumes_completed_stages_without_new_calls(transport,tmp_path):
+    store=Store(tmp_path)
+    fixture=demo(store)
+    replies,inputs=package_replies(fixture)
+    spec,bids=fixture.scope[0].source.document_id,[b.document_id for b in fixture.bids[:2]]
+    # Bid 2's extraction fails with a persistent server error after scope and bid 1 completed.
+    error=errors.ServerError(503,{"error":{"message":"unavailable","status":"UNAVAILABLE"}})
+    transport[0].models.generate_content.side_effect=[*replies[:3],error,error,error]
+    with GeminiProvider(api_key="unit-test-key") as provider:
+        with pytest.raises(Exception):
+            analyze_registered(spec,bids,inputs,provider,store)
+    failed=[json.loads(p.read_text(encoding="utf-8")) for p in (store.root/"runs").glob("manifest-*.json")]
+    assert len(failed)==1 and failed[0]["status"]=="failed"
+    assert {s["name"]:s["status"] for s in failed[0]["stages"]}=={"scope":"done","bid-1":"done","bid-2":"running"}
+    # Retry: only bid 2 calls the model; scope and bid 1 are resumed from the stage cache.
+    transport[0].models.generate_content.side_effect=replies[3:]
+    with GeminiProvider(api_key="unit-test-key") as provider:
+        report=analyze_registered(spec,bids,inputs,provider,store)
+    assert report.run_stats["calls"]==2 and report.run_stats["resumed_stages"]==["scope","bid-1"]
+    assert report.decision.candidate_bid_id=="bid-2"
+    manifests=[json.loads(p.read_text(encoding="utf-8")) for p in (store.root/"runs").glob("manifest-*.json")]
+    assert sorted(m["status"] for m in manifests)==["completed","failed"]  # unique run identities, nothing overwritten
+    # A different model is a different configuration: nothing is reused.
+    transport[0].models.generate_content.side_effect=replies
+    with GeminiProvider(api_key="unit-test-key",model="gemini-other-model") as provider:
+        fresh=analyze_registered(spec,bids,inputs,provider,store)
+    assert fresh.run_stats["resumed_stages"]==[] and fresh.run_stats["calls"]==5
+
+
 def test_gemini_pipeline_with_real_pdfs_and_mocked_responses(transport,tmp_path):
     store=Store(tmp_path)
     fixture=demo(store)
@@ -259,7 +311,9 @@ def test_gemini_pipeline_with_real_pdfs_and_mocked_responses(transport,tmp_path)
     assert [t.known_subtotal for t in report.totals]==[Decimal("9500000"),Decimal("9200000")]
     assert report.run_stats["provider"]=="gemini" and report.run_stats["calls"]==5
     assert "unit-test-key" not in report.model_dump_json()
-    assert len(list((store.root/"runs").glob("partial-*.json")))==2
+    assert len(list((store.root/"stages").glob("*.json")))==3  # scope + one stage per bid, keyed by content
+    manifest=json.loads((store.root/"runs"/f"manifest-{report.run_stats['run_manifest']}.json").read_text(encoding="utf-8"))
+    assert manifest["status"]=="completed" and [s["status"] for s in manifest["stages"]]==["done","done","done"]
 
 
 def test_explicit_claude_factory_still_works(transport,monkeypatch):

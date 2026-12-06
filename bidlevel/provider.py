@@ -68,6 +68,10 @@ class FactDraft(QuoteDraft):
 
 class PrecedenceDraft(QuoteDraft):
     summary: str
+    replacing_revision: str = ""
+    replaced_revision: str = ""
+    subjects: list[str] = Field(default_factory=list)
+    excluded_subjects: list[str] = Field(default_factory=list)
 
 
 class UnreadDependencyDraft(QuoteDraft):
@@ -273,7 +277,9 @@ def bid_from_draft(doc: Document, bid_id: str, draft: BidDraft, start: int = 1, 
                           price_role=f.price_role, tax_basis=f.tax_basis, quantity=exact(f.quantity), unit_price=exact(f.unit_price),
                           governing_note=f.governing_note, source=src(f.page_index, f.quote), context=context))
     n = len(prefix_offset.precedence) if prefix_offset else 0
-    precedence = [PrecedenceClause(id=f"{bid_id}-P{i:02d}", summary=p.summary, source=src(p.page_index, p.quote))
+    precedence = [PrecedenceClause(id=f"{bid_id}-P{i:02d}", summary=p.summary, source=src(p.page_index, p.quote),
+                                   replacing_revision=p.replacing_revision, replaced_revision=p.replaced_revision,
+                                   subjects=list(p.subjects), excluded_subjects=list(p.excluded_subjects))
                   for i, p in enumerate(draft.precedence, n + 1)]
     n = len(prefix_offset.unread_dependencies) if prefix_offset else 0
     unread = [UnreadDependency(id=f"{bid_id}-U{i:02d}", requirement_ids=list(u.requirement_ids),
@@ -351,7 +357,10 @@ explicitly replaced by a later revision, addendum or precedence clause in this
 document). Never treat an optional alternate as the base offer. Keep superseded
 statements as facts and explain the governing clause in governing_note.
 precedence: copy every clause stating that a revision/addendum/annex supersedes,
-replaces or governs other pages or terms.
+replaces or governs other pages or terms. Record replacing_revision and replaced_revision
+as written, subjects only when the clause limits what it replaces (e.g. "price only"),
+and excluded_subjects for anything it exempts (e.g. "except installation"). A draft,
+unsigned or for-discussion note is not a precedence clause.
 unread_dependencies: when readable text says that a page with NO READABLE TEXT
 LAYER governs or overrides terms, list the affected requirements with that readable
 quote and the unreadable page number. Never guess what an unreadable page says.
