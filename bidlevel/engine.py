@@ -485,16 +485,20 @@ def unconfirmed_prices(b: Bid, checks, inputs: ComparisonInputs, branches: list,
     not_total = lambda f: NOT_A_TOTAL in checks[f.id].issues
     stated: dict[tuple, list[Fact]] = {}
     for f in found:
-        if usable(checks[f.id]) or f.offer_basis != "base" or f.tax_basis == "including_tax" or not_total(f):
+        # A tax-inclusive total whose label failed its check is still the stated amount: offer it for
+        # confirmation (it never ranks unconfirmed, and the common-basis confirmation covers tax).
+        if usable(checks[f.id]) or f.offer_basis != "base" or not_total(f):
             continue
-        if f.price_role == "package_total" or (not typed and f.scope_status == "included"):
+        if f.price_role in ("package_total", "gross_total") or (not typed and f.scope_status == "included"):
             stated.setdefault((amount(f), f.unit.upper()), []).append(f)
     for (value, cur), fs in stated.items():
         why = list(dict.fromkeys(plain_issue(i) for f in fs for i in checks[f.id].issues))
+        gross = any(f.tax_basis == "including_tax" or f.price_role == "gross_total" for f in fs)
         branches.append(dict(label="Stated package total — needs confirmation", status="needs_confirmation",
                              native_amount=value, native_currency=cur, fact_ids=[f.id for f in fs],
                              reason=f"Amount found on page {fs[0].source.page_index}, but {'; '.join(why) or 'a label check failed'}. "
-                                    "Confirm it against the quote."))
+                                    + ("It is read as tax-inclusive: compare it only with other bids on the same tax basis. "
+                                       if gross else "") + "Confirm it against the quote."))
     if stated:
         return
     once: dict[tuple, Fact] = {}

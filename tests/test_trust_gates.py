@@ -388,3 +388,22 @@ def test_location_phrase_is_not_a_missing_deliverable():
     f2 = f.model_copy(update={"source": src(d, "Exhaust piping, power cabling and control cabling are included.")})
     s2 = s.model_copy(update={"description": "Include exhaust piping, power cabling, control cabling and commissioning."})
     assert missing_subjects(s2, [f2]) == ["commissioning"]
+
+
+def test_tax_inclusive_total_with_unproven_label_is_offered_for_confirmation():
+    from bidlevel.engine import price_confirmation_rows
+    from bidlevel.schemas import PriceConfirmation
+    docs, scope, bids, matches = package()
+    # The total's quote does not itself say "including tax"; the next line does.
+    bids = [b.model_copy(update={"facts": [f.model_copy(update={"tax_basis": "including_tax"}) if f.id.endswith("-p") else f
+                                           for f in b.facts]}) for b in bids]
+    r = level(docs, scope, bids, matches, inputs(scope, approve=True))
+    rows = price_confirmation_rows(r)
+    assert [(x["bid_id"], x["Amount"]) for x in rows] == [("b1", 1000.0), ("b2", 2000.0)]
+    assert all(t.base is None for t in r.totals)  # never ranks unconfirmed
+    confirmed = r.inputs.model_copy(update={"price_confirmations": [
+        PriceConfirmation(bid_id=x["bid_id"], amount=Decimal(str(x["Amount"])), currency="INR", confirmed_by="R",
+                          reason="checked") for x in rows]})
+    r2 = recalculate(r, confirmed)
+    assert all(t.price_state == "confirmed" for t in r2.totals)
+    assert not any("does not match any amount" in b for t in r2.totals for b in t.blockers)
