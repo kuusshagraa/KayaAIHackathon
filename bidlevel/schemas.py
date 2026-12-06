@@ -238,6 +238,25 @@ class Override(Record):
     reason: str = Field(min_length=3)
 
 
+class BaselineApproval(Record):
+    """A reviewer's sign-off that the typed requirement list matches the specification.
+
+    Bound to a fingerprint of the exact requirement list: any later edit voids it."""
+    approved_by: str = Field(min_length=1)
+    reason: str = Field(min_length=3)
+    scope_fingerprint: str = Field(min_length=8)
+    # The reviewer read (or OCR'd) every unreadable specification page and the list covers it.
+    unread_pages_reviewed: bool = False
+
+
+class InterpretationApproval(Record):
+    """A reviewer's confirmation that the linked evidence really supports a cell's conclusion."""
+    bid_id: str
+    scope_item_id: str
+    approved_by: str = Field(min_length=1)
+    reason: str = Field(min_length=3)
+
+
 class ComparisonInputs(Record):
     currency: Literal["INR", "USD", "EUR", "GBP"] = "INR"
     basis_confirmed: bool = False
@@ -249,6 +268,8 @@ class ComparisonInputs(Record):
     fx_rates: list[FxRate] = Field(default_factory=list)
     price_confirmations: list[PriceConfirmation] = Field(default_factory=list)
     evaluation_date: date | None = None
+    baseline_approval: BaselineApproval | None = None
+    interpretation_approvals: list[InterpretationApproval] = Field(default_factory=list)
 
 
 class PriceBranch(Record):
@@ -301,6 +322,9 @@ class Decision(Record):
     score: float = Field(ge=0, le=1)
     score_calibration: Literal["uncalibrated"] = "uncalibrated"
     needs_human_review: bool
+    # Review gates still open. A non-empty list caps the outcome at provisional.
+    review_gates: list[str] = Field(default_factory=list)
+    scope_fingerprint: str = ""
 
 
 class AuditEvent(Record):
@@ -312,7 +336,7 @@ class AuditEvent(Record):
 
 
 class Report(Record):
-    schema_version: str = "0.2"
+    schema_version: str = "0.3"
     run_id: str
     report_version: int = 1
     mode: Literal["demo", "live"]

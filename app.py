@@ -10,15 +10,16 @@ import pandas as pd
 import streamlit as st
 from dotenv import load_dotenv
 
-from bidlevel.engine import (PRICE_STATE_LABELS, allowance_suggestions, cost_bearing, price_confirmation_rows,
-                             recalculate)
+from bidlevel.engine import (PRICE_STATE_LABELS, allowance_suggestions, cost_bearing, critical_semantic_cells,
+                             price_confirmation_rows, recalculate)
+from bidlevel.gates import scope_fingerprint, unread_spec_pages
 from bidlevel.evidence import page_image
 from bidlevel.export import workbook_bytes
 from bidlevel.ingest import Store
 from bidlevel.pipeline import analyze_registered, demo
 from bidlevel.provider import create_provider, default_model, configured_provider
-from bidlevel.schemas import (AdjustmentInput, AllowanceConfirmation, ComparisonInputs, FxRate, OwnerEstimate,
-                              Override, PriceConfirmation)
+from bidlevel.schemas import (AdjustmentInput, AllowanceConfirmation, BaselineApproval, ComparisonInputs, FxRate,
+                              InterpretationApproval, OwnerEstimate, Override, PriceConfirmation, ScopeItem, Source)
 from bidlevel.verify import usable
 
 load_dotenv()
@@ -159,8 +160,41 @@ cols=st.columns(4)
 cols[0].metric("SUPPLIERS",str(len(report.bids)))
 cols[1].metric("REQUIREMENTS",str(len(report.scope)))
 cols[2].metric("UNPRICED GAPS",str(sum(len(t.unpriced_gaps) for t in report.totals)))
-cols[3].metric("EVIDENCE READINESS",f"{decision.score:.0%}",help="Uncalibrated indicator: mean of source/value pass rate and resolved matrix-cell rate. This is not a probability of correctness.")
+cols[3].metric("EVIDENCE READINESS",f"{decision.score:.0%}",help="Uncalibrated indicator: mean of source/value pass rate, resolved matrix-cell rate and completed review gates (baseline approval, must-have match confirmations). This is not a probability of correctness.")
 st.caption("Evidence readiness is an uncalibrated check-coverage indicator, not a probability that the recommendation is correct.")
+
+def scope_from_rows(rows,original,spec_docs):
+    """Typed requirement list from the review editor. Existing rows keep their other fields; new rows need a spec quote."""
+    blank=lambda v: v is None or (isinstance(v,float) and pd.isna(v)) or str(v).strip()==""
+    old={s.id:s for s in original}
+    out,seen=[],set()
+    for i,r in enumerate(rows,1):
+        if all(blank(r.get(k)) for k in ("ID","Requirement","Spec quote")):continue
+        rid=str(r.get("ID") or "").strip() or f"S-R{i:02d}"
+        if rid in seen:raise ValueError(f"Requirement ID {rid} is used twice.")
+        seen.add(rid)
+        if blank(r.get("Requirement")) or blank(r.get("Spec quote")) or blank(r.get("Spec page")):
+            raise ValueError(f"{rid}: enter the requirement, its spec page and the exact spec quote.")
+        prior=old.get(rid)
+        doc=next((d for d in spec_docs if prior and d.id==prior.source.document_id),spec_docs[0] if spec_docs else None)
+        if doc is None:raise ValueError("No specification document is registered for this report.")
+        value=None if blank(r.get("Value")) else Decimal(str(r["Value"]))
+        if prior and prior.expected is not None and value==prior.expected:value=prior.expected  # 65.0 is still 65
+        cost=bool(r.get("Cost-bearing"))
+        fields=dict(id=rid,description=str(r["Requirement"]).strip(),category=r.get("Category") or "technical",
+                    comparator=r.get("Comparator") or ("gte" if value is not None else "present"),expected=value,
+                    unit="" if blank(r.get("Unit")) else str(r["Unit"]).strip(),
+                    expected_text="" if blank(r.get("Required text")) else str(r["Required text"]).strip(),
+                    must_have=bool(r.get("Must have")),
+                    source=Source(document_id=doc.id,file_hash=doc.sha256,page_index=int(r["Spec page"]),quote=str(r["Spec quote"]).strip()))
+        if prior:
+            s=prior.model_copy(update=fields)
+            if cost!=cost_bearing(prior):s=s.model_copy(update={"cost_bearing":cost})
+        else:
+            s=ScopeItem(**fields,cost_bearing=cost)
+        out.append(ScopeItem.model_validate(s.model_dump()))
+    if not out:raise ValueError("The requirement list cannot be empty.")
+    return out
 
 overview,review,evidence,exports=st.tabs(["Comparison overview","Review & recalculate","Source evidence","Exports & run details"])
 
@@ -198,8 +232,9 @@ with overview:
     left,right=st.columns([1.4,1])
     with left:
         st.markdown("#### Check before award")
+        for gate in decision.review_gates:st.warning(f"Review gate: {gate}")
         issues=list(dict.fromkeys(issue for t in report.totals for issue in t.blockers))
-        if not issues:st.success("No unresolved comparison blockers. A person still makes the award decision.")
+        if not issues and not decision.review_gates:st.success("No unresolved comparison blockers or review gates. A person still makes the award decision.")
         for issue in issues[:12]:st.markdown(f"- {issue}")
         if len(issues)>12:st.caption(f"{len(issues)-12} more issues are included in the exported report.")
         ai_notes=[(t.vendor,n) for t in report.totals for n in t.notes]
@@ -302,10 +337,43 @@ with review:
         else:
             edited=pd.DataFrame()
             st.info("No missing, excluded or qualified cost-bearing scope to price.")
-        with st.expander("Requirement criticality and cost relevance"):
-            criticality=st.data_editor(pd.DataFrame([{"ID":s.id,"Requirement":s.description,"Must have":s.must_have,"Cost-bearing":cost_bearing(s)} for s in report.scope]),
-                                       hide_index=True,width="stretch",disabled=["ID","Requirement"],key=f"criticality-{report.report_version}")
-            criticality_reason=st.text_input("Reason if changing a must-have or cost-bearing flag",help="Changing this policy is audited. It does not change a supplier's offered value.")
+        st.markdown("##### 6 · Requirement baseline (approve before any preferred outcome)")
+        bid_docs={b.document_id for b in report.bids}
+        spec_docs=[d for d in report.documents if d.id not in bid_docs]
+        unread_spec=unread_spec_pages(spec_docs)
+        st.caption("Every bid is compared against this list. Check each comparator (≥ / ≤ / =), value and unit against the spec quote, and add any requirement the extraction missed "
+                   "(give its spec page and the exact quote; it is checked against the page). Any edit voids an earlier approval. Rows with linked supplier evidence cannot be deleted.")
+        if unread_spec:st.warning("Unreadable specification page(s): "+", ".join(unread_spec)+". Read them (OCR/manual) and add any requirements they contain before approving.")
+        req_rows=[{"ID":s.id,"Requirement":s.description,"Category":s.category,"Comparator":s.comparator,
+                   "Value":float(s.expected) if s.expected is not None else None,"Unit":s.unit,"Required text":s.expected_text,
+                   "Must have":s.must_have,"Cost-bearing":cost_bearing(s),"Spec page":s.source.page_index,"Spec quote":s.source.quote}
+                  for s in report.scope]
+        requirements=st.data_editor(pd.DataFrame(req_rows).astype({"Value":"float64"}),num_rows="dynamic",hide_index=True,width="stretch",
+                                    key=f"requirements-{report.report_version}",
+                                    column_config={"Category":st.column_config.SelectboxColumn(options=["technical","service","commercial","schedule"]),
+                                                   "Comparator":st.column_config.SelectboxColumn(options=["gte","lte","eq","present"]),
+                                                   "Spec page":st.column_config.NumberColumn(min_value=1,step=1),
+                                                   "Spec quote":st.column_config.TextColumn(width="large")})
+        criticality_reason=st.text_input("Reason for any requirement change",help="Audited. It changes the baseline, never a supplier's offered value.")
+        approval=report.inputs.baseline_approval
+        still_valid=approval is not None and approval.scope_fingerprint==report.decision.scope_fingerprint
+        approve_baseline=st.checkbox("I checked this requirement list against the specification: comparators, values and units are right and nothing is missing",value=still_valid)
+        unread_reviewed=st.checkbox("I reviewed the unreadable specification pages and added what they require",value=bool(still_valid and approval.unread_pages_reviewed)) if unread_spec else False
+        st.markdown("##### 7 · Confirm must-have matches")
+        facts_by_id={f.id:f for b in report.bids for f in b.facts}
+        approved={(a.bid_id,a.scope_item_id) for a in report.inputs.interpretation_approvals}
+        semantic=[c for b in report.bids for c in critical_semantic_cells(report.scope,report.matrix,b.id)]
+        if semantic:
+            st.caption("The quote for each row was found on its page, but whether it really means the requirement is met is a judgement. Tick only after reading the quote.")
+            sem_rows=[{"bid_id":c.bid_id,"scope_item_id":c.scope_item_id,"Supplier":totals[c.bid_id].vendor,"Requirement":f"{c.scope_item_id} · {scope_by_id[c.scope_item_id].description}",
+                       "Supplier quote":" | ".join(f"p{facts_by_id[i].source.page_index}: {facts_by_id[i].source.quote[:160]}" for i in c.evidence_ids if i in facts_by_id),
+                       "Confirm":(c.bid_id,c.scope_item_id) in approved} for c in semantic]
+            interpretations=st.data_editor(pd.DataFrame(sem_rows),hide_index=True,width="stretch",key=f"interp-{report.report_version}",
+                                           disabled=["bid_id","scope_item_id","Supplier","Requirement","Supplier quote"],
+                                           column_config={"bid_id":None,"scope_item_id":None,"Supplier quote":st.column_config.TextColumn(width="large")})
+        else:
+            interpretations=pd.DataFrame()
+            st.caption("No must-have requirement is met only through a semantic match.")
         with st.expander("Correct a scope/compliance classification"):
             st.caption("A human correction is logged; failed evidence and unread-page blockers remain visible. This is not an automatic waiver.")
             edit_options=[f"{c.bid_id} / {c.scope_item_id}" for c in report.matrix]
@@ -363,18 +431,20 @@ with review:
                 bid_id,scope_id=selected.split(" / ")
                 overrides=[o for o in overrides if (o.bid_id,o.scope_item_id)!=(bid_id,scope_id)]
                 overrides.append(Override(bid_id=bid_id,scope_item_id=scope_id,scope_status=override_scope,compliance_status=override_compliance,reason=override_reason))
-            records=criticality.to_dict("records")
-            musts={r["ID"]:bool(r["Must have"]) for r in records}
-            costs={r["ID"]:bool(r["Cost-bearing"]) for r in records}
-            changed=any(musts[s.id]!=s.must_have or costs[s.id]!=cost_bearing(s) for s in report.scope)
-            if changed and len(criticality_reason.strip())<3:raise ValueError("Add a reason for changing requirement criticality or cost relevance.")
-            scope=[s.model_copy(update={"must_have":musts[s.id],"cost_bearing":costs[s.id] if costs[s.id]!=cost_bearing(s) else s.cost_bearing}) for s in report.scope]
+            scope=scope_from_rows(requirements.to_dict("records"),report.scope,spec_docs)
+            changed=scope_fingerprint(scope)!=report.decision.scope_fingerprint
+            if changed and len(criticality_reason.strip())<3:raise ValueError("Add a reason for the requirement change.")
+            baseline=BaselineApproval(approved_by=actor,reason=criticality_reason.strip() if len(criticality_reason.strip())>=3 else "Requirement list checked against the specification",
+                                      scope_fingerprint=scope_fingerprint(scope),unread_pages_reviewed=bool(unread_reviewed)) if approve_baseline else None
+            interpretation_approvals=[InterpretationApproval(bid_id=r["bid_id"],scope_item_id=r["scope_item_id"],approved_by=actor,reason="Supplier quote read and confirmed in review")
+                                      for r in interpretations.to_dict("records") if r.get("Confirm")==True]
             inputs=report.inputs.model_copy(update=dict(basis_confirmed=confirmed,actor=actor,adjustments=adjustment_inputs,overrides=overrides,
                                                         owner_estimates=owner_estimates,allowance_confirmations=confirmations,
-                                                        fx_rates=rates,price_confirmations=price_confirmations,evaluation_date=eval_date))
+                                                        fx_rates=rates,price_confirmations=price_confirmations,evaluation_date=eval_date,
+                                                        baseline_approval=baseline,interpretation_approvals=interpretation_approvals))
             inputs=ComparisonInputs.model_validate(inputs.model_dump())
             revised=recalculate(report,inputs,scope)
-            if changed:revised.audit_events[-1].after["criticality_reason"]=criticality_reason
+            if changed:revised.audit_events[-1].after["requirement_change_reason"]=criticality_reason
             store.save(revised)
             st.session_state.report=revised
             st.rerun()

@@ -1,0 +1,200 @@
+"""Acceptance regressions for the judge audit's five unsafe 'preferred' outcomes.
+
+Each case pairs a genuine, locatable quote with a wrong interpretation. Before the
+trust gates, every case returned preferred / score 1.0 / needs_human_review False.
+Positive controls check that a reviewed, supported package can still be preferred.
+"""
+from datetime import date
+from decimal import Decimal
+
+import pytest
+
+from bidlevel.engine import build_report, recalculate
+from bidlevel.gates import comparator_language, scope_fingerprint, uncovered_clauses
+from bidlevel.schemas import (BaselineApproval, Bid, BidMatches, ComparisonInputs, Document, Fact,
+                              InterpretationApproval, Match, Page, PrecedenceClause, ScopeItem, Source)
+
+INSTALL = "Include site installation."
+RATING = "The short-circuit rating shall be at least 65 kA."
+
+
+def doc(doc_id, pages, readable=None):
+    readable = readable or [True] * len(pages)
+    return Document(id=doc_id, name=f"{doc_id}.pdf", sha256=doc_id.ljust(64, "0")[:64],
+                    pages=[Page(number=i, text=t, readable=r) for i, (t, r) in enumerate(zip(pages, readable), 1)])
+
+
+def src(d, quote, page=1):
+    return Source(document_id=d.id, file_hash=d.sha256, page_index=page, quote=quote)
+
+
+def package(*, numeric=False, comparator=None, bid_line="Site installation is included.", spec_pages=None,
+            spec_readable=None, extra_bid_lines=(), superseded=None, precedence=None, prices=(1000, 2000)):
+    requirement = RATING if numeric else INSTALL
+    spec = doc("spec", spec_pages or [requirement], spec_readable)
+    s = ScopeItem(id="S-01", description=requirement, category="technical" if numeric else "service",
+                  comparator=comparator or ("gte" if numeric else "present"),
+                  expected=Decimal(65) if numeric else None, unit="kA" if numeric else "", must_have=True,
+                  source=src(spec, requirement))
+    docs, bids, matches = [spec], [], []
+    for i, price in enumerate(prices, 1):
+        vendor, pq = f"Vendor {i}", f"Package total INR {price} excluding tax."
+        lines = [vendor, pq, bid_line, *extra_bid_lines]
+        d = doc(f"bid{i}", ["\n".join(lines)])
+        docs.append(d)
+        facts = [Fact(id=f"{i}-v", attribute="vendor", kind="vendor", scope_status="included", value_text=vendor,
+                      source=src(d, vendor)),
+                 Fact(id=f"{i}-p", attribute="price", kind="price", scope_status="included", value_text=str(price),
+                      unit="INR", price_role="package_total", tax_basis="excluding_tax", source=src(d, pq))]
+        if numeric:
+            facts.append(Fact(id=f"{i}-f", attribute="short circuit rating", kind="numeric", scope_status="included",
+                              value_text="50", unit="kA", requirement_ids=["S-01"], source=src(d, bid_line)))
+        else:
+            facts.append(Fact(id=f"{i}-f", attribute="installation" if "installation" in bid_line.lower() else "training",
+                              kind="service", scope_status="included", value_text=bid_line, requirement_ids=["S-01"],
+                              source=src(d, bid_line)))
+        if superseded:
+            facts.append(Fact(id=f"{i}-old", attribute="installation", kind="service", scope_status="excluded",
+                              value_text=superseded, offer_basis="superseded", requirement_ids=["S-01"],
+                              source=src(d, superseded)))
+        prec = [PrecedenceClause(id=f"{i}-prec", summary="revision precedence", source=src(d, precedence))] if precedence else []
+        bids.append(Bid(id=f"b{i}", document_id=d.id, facts=facts, precedence=prec))
+        matches.append(BidMatches(bid_id=f"b{i}", matches=[Match(scope_item_id="S-01",
+                                                                 fact_ids=[f.id for f in facts if f.requirement_ids])]))
+    return docs, [s], bids, matches
+
+
+def inputs(scope=None, approve=False, unread_reviewed=False, interpretations=()):
+    approval = BaselineApproval(approved_by="Reviewer", reason="Checked against the specification",
+                                scope_fingerprint=scope_fingerprint(scope), unread_pages_reviewed=unread_reviewed) if approve else None
+    return ComparisonInputs(basis_confirmed=True, evaluation_date=date(2026, 12, 6), baseline_approval=approval,
+                            interpretation_approvals=[InterpretationApproval(bid_id=b, scope_item_id="S-01",
+                                                                             approved_by="Reviewer", reason="Quote read")
+                                                      for b in interpretations])
+
+
+def unsafe(r):
+    return r.decision.status == "preferred" or not r.decision.needs_human_review or r.decision.score >= 1.0
+
+
+# ------------------------------------------------------------------ the five audit probes
+
+def test_reversed_comparator_is_rejected_even_with_baseline_approval():
+    docs, scope, bids, matches = package(numeric=True, comparator="lte", bid_line="Base short-circuit rating is 50 kA.")
+    r = build_report(docs, scope, bids, matches, inputs(scope, approve=True))
+    assert not r.checks["S-01"].value_valid
+    assert any(i.startswith("Comparator mismatch") for i in r.checks["S-01"].issues)
+    assert all(c.compliance_status == "unknown" for c in r.matrix)
+    assert r.decision.status == "withheld" and not unsafe(r)
+
+
+def test_correct_comparator_finds_the_50ka_deviation():
+    docs, scope, bids, matches = package(numeric=True, bid_line="Base short-circuit rating is 50 kA.")
+    r = build_report(docs, scope, bids, matches, inputs(scope, approve=True))
+    assert all(c.compliance_status == "deviates" for c in r.matrix)
+    assert r.decision.status == "withheld"
+
+
+def test_wrong_topic_quote_cannot_satisfy_scope():
+    docs, scope, bids, matches = package(bid_line="Operator training is included.")
+    r = build_report(docs, scope, bids, matches, inputs(scope, approve=True, interpretations=("b1", "b2")))
+    assert all(c.compliance_status == "unknown" and c.issues for c in r.matrix)
+    assert r.decision.status != "preferred" and r.decision.score < 1.0
+
+
+def test_unread_spec_page_blocks_until_reviewed():
+    docs, scope, bids, matches = package(spec_pages=[INSTALL, ""], spec_readable=[True, False])
+    r = build_report(docs, scope, bids, matches, inputs(scope))
+    assert r.decision.status == "withheld" and not unsafe(r)
+    assert all(t.eligibility == "unresolved" for t in r.totals)
+    assert any("could not be read" in b for b in r.decision.blockers)
+    # Approval alone is not enough: the reviewer must say the unread pages were reviewed.
+    r = build_report(docs, scope, bids, matches, inputs(scope, approve=True))
+    assert r.decision.status == "withheld"
+    r = build_report(docs, scope, bids, matches, inputs(scope, approve=True, unread_reviewed=True, interpretations=("b1",)))
+    assert r.decision.status == "preferred"
+
+
+def test_omitted_spec_requirement_is_detected():
+    docs, scope, bids, matches = package(spec_pages=[INSTALL + "\n" + RATING])
+    assert uncovered_clauses([docs[0]], scope)
+    r = build_report(docs, scope, bids, matches, inputs(scope))
+    assert r.decision.status != "preferred" and not unsafe(r)
+    assert any("not in the extracted requirement list" in b for b in r.decision.blockers)
+
+
+def test_reviewer_can_add_the_omitted_requirement_and_recalculate():
+    docs, scope, bids, matches = package(spec_pages=[INSTALL + "\n" + RATING])
+    r = build_report(docs, scope, bids, matches, inputs(scope))
+    added = ScopeItem(id="S-02", description=RATING, category="technical", comparator="gte", expected=Decimal(65),
+                      unit="kA", must_have=True, source=src(docs[0], RATING))
+    new_scope = [*scope, added]
+    revised = recalculate(r, inputs(new_scope, approve=True, interpretations=("b1",)), new_scope)
+    assert revised.report_version == 2
+    cells = [c for c in revised.matrix if c.scope_item_id == "S-02"]
+    assert cells and all(c.compliance_status == "unknown" and c.absence_basis == "not_extracted" for c in cells)
+    assert revised.decision.status == "withheld"  # nobody has evidence of the 65 kA rating yet
+
+
+def test_price_only_revision_cannot_erase_scope_exclusion():
+    docs, scope, bids, matches = package(
+        superseded="Site installation is excluded.", precedence="Revision B supersedes Revision A price only.",
+        extra_bid_lines=("Site installation is excluded.", "Revision B supersedes Revision A price only."))
+    r = build_report(docs, scope, bids, matches, inputs(scope, approve=True, interpretations=("b1", "b2")))
+    assert not r.checks["1-old"].value_valid
+    assert all(c.compliance_status == "unknown" and c.issues for c in r.matrix)
+    assert r.decision.status == "withheld" and not unsafe(r)
+
+
+# ------------------------------------------------------------------ positive controls
+
+def test_general_revision_clause_still_supersedes():
+    docs, scope, bids, matches = package(
+        superseded="Site installation is excluded.", precedence="Revision B supersedes Revision A in its entirety.",
+        extra_bid_lines=("Site installation is excluded.", "Revision B supersedes Revision A in its entirety."))
+    r = build_report(docs, scope, bids, matches, inputs(scope, approve=True, interpretations=("b1",)))
+    assert r.checks["1-old"].value_valid
+    assert r.decision.status == "preferred"
+
+
+def test_reviewed_supported_package_is_preferred_and_needs_every_gate():
+    docs, scope, bids, matches = package()
+    r = build_report(docs, scope, bids, matches, inputs(scope))
+    assert r.decision.status == "provisional" and r.decision.review_gates and r.decision.score < 1.0
+    r = build_report(docs, scope, bids, matches, inputs(scope, approve=True))
+    assert r.decision.status == "provisional"  # must-have match still unconfirmed
+    assert any("b1/S-01" in g for g in r.decision.review_gates)
+    r = build_report(docs, scope, bids, matches, inputs(scope, approve=True, interpretations=("b1",)))
+    assert r.decision.status == "preferred" and r.decision.candidate_bid_id == "b1"
+    assert not r.decision.review_gates and not r.decision.needs_human_review
+
+
+def test_editing_requirements_voids_baseline_approval():
+    docs, scope, bids, matches = package()
+    r = build_report(docs, scope, bids, matches, inputs(scope, approve=True, interpretations=("b1",)))
+    edited = [scope[0].model_copy(update={"must_have": False})]
+    revised = recalculate(r, r.inputs, edited)
+    assert revised.decision.status == "provisional"
+    assert any("changed after the baseline was approved" in g for g in revised.decision.review_gates)
+
+
+@pytest.mark.parametrize("quote,expected", [
+    ("shall be at least 65 kA", "gte"), ("not less than 20 percent", "gte"), ("maximum 5 minutes", "lte"),
+    ("Submit drawings within 14 calendar days", "lte"), ("shall not exceed 3%", "lte"),
+    ("operate at 60 Hz", None), ("minimum 10 and maximum 20 minutes", None), ("rated 30 minutes", None),
+])
+def test_comparator_language(quote, expected):
+    assert comparator_language(quote) == expected
+
+
+def test_mcp_extraction_tools_return_checked_drafts():
+    from bidlevel.server import bid_draft, scope_draft
+    docs, scope, bids, _ = package(numeric=True, comparator="lte", bid_line="Base short-circuit rating is 50 kA.",
+                                   spec_pages=[RATING + "\nThe enclosure shall be IP54."])
+    sd = scope_draft(docs[0], scope)
+    assert sd.status == "draft_unverified" and sd.review_required
+    assert sd.failed_requirement_ids == ["S-01"] and sd.uncovered_clauses
+    bad = bids[0].model_copy(update={"facts": [*bids[0].facts, bids[0].facts[-1].model_copy(
+        update={"id": "1-x", "source": src(docs[1], "A quote that is not on the page.")})]})
+    bd = bid_draft(docs[1], bad)
+    assert bd.failed_fact_ids == ["1-x"] and bd.review_required

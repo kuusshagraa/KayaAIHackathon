@@ -47,7 +47,23 @@ The transport is tested using actual SDK types and mocked responses, including a
 
 Claude remains available via the provider selector or `BIDLEVEL_PROVIDER=claude`, `ANTHROPIC_API_KEY` and optional `CLAUDE_MODEL`. It uses the installed Anthropic SDK's structured `messages.parse`; its bounded retry policy permits one retry. A Claude Pro subscription does not itself supply this API key/usage. Legacy `BIDLEVEL_MODEL` is honored only when its prefix matches the selected provider, preventing an old Claude model setting from being sent to Gemini.
 
-The first draft is generated before the review tab. Review extracted requirements/criticality, missing scope and classifications before relying on its candidate. Numeric requirement editing is not exposed in this first UI. The common-basis checkbox is a user assertion about quantity, taxes, freight and currency; extracted commercial issues remain visible and prevent a clean preferred outcome. Automatic FX, tax normalization and full line-item arithmetic reconciliation are not implemented.
+The first draft is generated before the review tab. It can never be **preferred** until a reviewer approves the requirement baseline and confirms must-have semantic matches (see *Review gates* below). The review tab's requirement editor corrects comparators, values, units, criticality and cost relevance, and adds requirements the extraction missed. The common-basis checkbox is a user assertion about quantity, taxes, freight and currency; extracted commercial issues remain visible and prevent a clean preferred outcome. Automatic FX, tax normalization and full line-item arithmetic reconciliation are not implemented.
+
+## Review gates: what a located quote does not prove
+
+An external judge audit showed that genuine quotes with wrong interpretations could reach `preferred` with readiness 1.0 and no human review. Five cases reproduced it: a reversed comparator, a quote about the wrong service, an unreadable spec page, a requirement omitted from extraction, and a price-only revision clause used to erase a scope exclusion. Each case is now a regression test in `tests/test_trust_gates.py`, and none of them can produce a preferred outcome:
+
+| Audit case | Now |
+| --- | --- |
+| Spec says "at least 65 kA", extraction types `lte` | The comparator is checked against explicit wording (at least / not less than / maximum / within / not exceed …); a contradiction fails the requirement check, the cells become unknown, and the decision is withheld. Ambiguous or absent wording is left to baseline review. |
+| "Operator training is included" linked to "Include site installation" | A presence requirement must share a content subject with its evidence. If it doesn't, the cell is `qualified/unknown` with an issue until a reviewer corrects the classification. |
+| Spec page is image-only | Unread specification pages become a blocker and leave every bid's eligibility unresolved (withheld). This clears only when the approved baseline states the unread pages were reviewed. |
+| A spec clause is missing from the requirement list | Readable requirement-like sentences (shall / must / at least / maximum …) that no requirement cites are listed as possible omissions. This is a recall check, not proof. The reviewer adds them in the requirement editor or approves the list as complete. |
+| "Revision B supersedes Revision A price only" | A limited precedence clause (only / except / limited to …) covers a superseded fact only when the fact's subject appears in the clause. Otherwise the older statement stays live and conflicts. |
+
+**Preferred requires two human gates.** (1) `baseline_approval` is bound to a fingerprint of the exact typed requirement list, and any later edit voids it. (2) An `interpretation_approval` (or a human override) is needed for each of the candidate's must-have requirements that it meets only through a semantic presence match. Until both are cleared, the best outcome is `provisional`, `needs_human_review` is true, and `decision.review_gates` lists what is open. The readiness score now averages three parts (source checks, resolved cells, completed review gates), so it cannot reach 1.0 before review. It is still uncalibrated.
+
+These are conservative lexical checks. They reject or escalate interpretations that the wording contradicts, but they do not certify meaning. Paraphrases with no shared subject word are sent to a reviewer instead of being accepted.
 
 ## What works
 
@@ -67,7 +83,7 @@ The first draft is generated before the review tab. Review extracted requirement
 - Excel snapshot with Summary, Grid, Evidence, Adjustments, Clarifications and Run/Audit; matching JSON; question drafts. No emails, orders or award actions are sent.
 - Local MCP server with seven independently discoverable tools, PDF-byte upload and structured results. Incoming evidence is rechecked against registered source bytes; client verification flags are rejected.
 
-The evidence readiness score is the mean of (a) source/value checks passed and (b) resolved, issue-free matrix cells. It is explicitly **uncalibrated**, not a probability of correctness, and never overrides decision blockers.
+The evidence readiness score is the mean of (a) source/value checks passed, (b) resolved, issue-free matrix cells and (c) completed review gates. It is explicitly **uncalibrated**, not a probability of correctness, and never overrides decision blockers.
 
 ## Demo and CLI
 
@@ -108,8 +124,8 @@ Tools:
 | --- | --- |
 | `upload_document` | Filename + base64 PDF bytes + expected SHA-256 → registered document receipt. No model calls or source-path access. |
 | `sample_comparison` | Explicit fictional fixture run; no key needed. |
-| `extract_scope` | Registered spec ID → source-cited requirements; selected provider's key needed. |
-| `extract_bid` | Registered bid ID + bid ID → independent extraction; selected provider's key needed. |
+| `extract_scope` | Registered spec ID → `draft_unverified` envelope: requirements plus per-requirement checks (including comparator conflicts), unread spec pages, requirement-like clauses missing from the list, and the `scope_fingerprint` to approve. `review_required` is always true. |
+| `extract_bid` | Registered bid ID + bid ID → `draft_unverified` envelope: facts plus per-fact source checks and failed IDs. Not conclusions: use `level_bids`. |
 | `analyze_package` | Spec ID + 2–8 bid document IDs + comparison inputs → live full report (Gemini by default). |
 | `level_bids` | Typed scope, bid extractions, evidence matches and inputs → revalidated report. Optional `source_mode` labels caller-declared demo/live extraction provenance; this tool makes no model calls. |
 | `draft_clarifications` | Revalidate a report and return question drafts; never send them. |
@@ -188,8 +204,26 @@ The harness maps generated requirement IDs to the answer key by quote similarity
 
 A second, unseen package with a different equipment domain is generated by `scripts/create_edge_package.py` into `output/pdf/heron-six-bidder-edge-suite/`. It has 6 bidders, 24 requirements, 144 cells and 34 documented edge cases (spec amendment, EUR/INR lots, kW vs kVA, unsigned draft revision, per-set pricing, rounding line, scanned datasheet, prompt injection, derived validity dates). Score an exported report with `scripts/score_benchmark.py <report.json> --package output/pdf/heron-six-bidder-edge-suite --rows`. Its expected decision is a recommendation (Alder), so it also tests over-conservative withholding. Birch (EUR/INR lots) and Elm (per-set price) state no package total; they reach the ranking only after an approved EUR rate and a reviewer price confirmation.
 
+### Measured runtime and tokens (fresh extractions only)
+
+Saved reports in `output/benchmark/` include **replays**: one saved extraction re-levelled by a newer engine (`*-reviewed`, `*-relevel`, `r2`–`r4`, `finalc`). Replays make no model calls and are not new evidence of model accuracy. The distinct fresh live extractions, all on `gemini-3.5-flash-lite` (free tier, no thinking tokens), were:
+
+| Run | Bids | Model calls | Wall time | Input tokens | Output tokens |
+| --- | --- | --- | --- | --- | --- |
+| live1 | 4 | 5 | 55.8 s | 22,630 | 29,539 |
+| live2 | 4 | 6 | 65.3 s | 26,755 | 36,402 |
+| holdout | 4 | 6 | 67.4 s | 26,099 | 35,858 |
+| final | 4 | 6 | 66.0 s | 26,265 | 35,929 |
+| desktop | 4 | 6 | 62.3 s | 26,104 | 33,589 |
+| heron-user | 6 | 7 | 57.6 s | 22,195 | 29,167 |
+| heron-live2 | 6 | 9 | 60.7 s | 27,148 | 29,275 |
+
+A package takes about one minute and roughly 22–27k input and 29–36k output tokens, including coverage rereads. On a free-tier project the cost is zero. Otherwise it is `input_tokens × input price + output_tokens × output price`; set `GEMINI_INPUT_PRICE` / `GEMINI_OUTPUT_PRICE` to have it recorded in `run_stats`. No price is assumed. The current default `gemini-4-hydrogen` has not been benchmarked here.
+
+Current-engine replays of the saved extractions (`scripts/score_benchmark.py`): the four-bid holdout gets 123/128 exact cells with 0 unsafe classifications and is correctly withheld. The six-bid Heron package gets 127/144 exact cells with 0 unsafe classifications, but it is still withheld, while the answer key expects a recommendation for Alder (a known open gap).
+
 ## Current limits
 
 No OCR: governing terms on image-only pages stay unresolved (flagged `qualified/unknown`), never read or guessed. No business-day calendars (working days are not converted), no automatic election of alternates or discounts, no fuzzy text-equivalence. Live extraction varies between runs; the deterministic checks reject wrong values but a missed or mis-linked fact can still leave a cell unknown. No attachment/revision bundles, certified technical interpretation, vendor identity validation, independent second-pass extraction, aggregate API budget, automatic partial-run resume, authenticated multi-user deployment or calibrated probability. Completed live extraction stages are retained locally after failures, but retries start a new analysis; extraction caching/resume remains future work. Explanations and clarification questions use deterministic templates.
 
-This prototype supports the main workflow, not every requirement in the full revised PDFs. Next: validate live provider responses with a key, independent annotated bids, stricter commercial reconciliation and quote validity, structured spec corrections, resumable extraction, OCR with provenance, and a procurement reviewer walkthrough.
+This prototype supports the main workflow, not every requirement in the full revised PDFs. The review gates are lexical, not semantic validation; requirement recall is a heuristic over readable sentences. Benchmark packages and answer keys were written by the team, not annotated independently. Next: validate live provider responses with a key, independent annotated bids, stricter commercial reconciliation and quote validity, resumable extraction, OCR with provenance, and a procurement reviewer walkthrough.

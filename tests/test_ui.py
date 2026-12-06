@@ -55,3 +55,19 @@ def test_open_saved_live_analysis_excludes_newer_demo(tmp_path,monkeypatch):
     assert app.session_state["report"].run_id==live.run_id
     assert app.session_state["report"].mode=="live"
     assert app.session_state["report"].project=="Saved live analysis"
+
+
+def test_baseline_approval_from_review_form(tmp_path,monkeypatch):
+    monkeypatch.setenv("BIDLEVEL_STORE",str(tmp_path))
+    from streamlit.testing.v1 import AppTest
+    app=AppTest.from_file(Path(__file__).resolve().parents[1]/"app.py",default_timeout=45).run()
+    before=app.session_state["report"]
+    assert before.inputs.baseline_approval is None and before.decision.review_gates
+    next(c for c in app.checkbox if c.label.startswith("I checked this requirement list")).check()
+    next(b for b in app.button if b.label=="Apply review & recalculate").click().run()
+    assert not app.exception and not app.error
+    after=app.session_state["report"]
+    assert after.report_version==2
+    assert after.scope==before.scope  # an untouched editor does not change the baseline
+    assert after.inputs.baseline_approval.scope_fingerprint==after.decision.scope_fingerprint
+    assert not any(g.startswith("Approve the requirement baseline") for g in after.decision.review_gates)

@@ -6,10 +6,12 @@ from decimal import Decimal
 from uuid import uuid4
 
 from .schemas import (Adjustment, AuditEvent, Bid, BidMatches, BidTotal, Cell, ComparisonInputs, Decision,
-                      Document, EvidenceCheck, Fact, PriceBranch, Report, ScopeItem)
+                      Document, EvidenceCheck, Fact, Match, PriceBranch, Report, ScopeItem)
 from .verify import (NOT_A_TOTAL, stated_measure, partial_scope, validity_date, EXCLUSION_CUE, anchor_from_text, negated_in_quote, counted_quantity, scaled_amount, convert_unit, dates_in, normalize, parse_date, parse_number,
                      requirement_day_basis, silence_like, text_matches, unit_in_quote, usable, verify_fact, verify_source,
                      words, working_day_basis, _contains_sequence)
+from .gates import (TOPIC_MISMATCH, comparator_conflict, precedence_covers, scope_fingerprint, subject_overlap,
+                    uncovered_clauses, unread_spec_pages)
 
 
 def cost_bearing(s: ScopeItem) -> bool:
@@ -45,6 +47,11 @@ def check_scope(s: ScopeItem, docs: dict[str, Document]) -> EvidenceCheck:
     if mode == "date" and s.expected_date not in dates_in(s.source.quote):
         c.value_valid = False
         c.issues.append("Required date is not present in its source quote.")
+    conflict = comparator_conflict(s)
+    if conflict:
+        # The quote is genuine, but the typed reading of it is inverted.
+        c.value_valid = False
+        c.issues.append(conflict)
     return c
 
 
@@ -83,8 +90,12 @@ def evaluate_cell(s: ScopeItem, b: Bid, ids: list[str], checks: dict[str, Eviden
     failed = [f for f in facts if not usable(checks[f.id])]
     if any(not side(f) for f in failed):
         issues.append("Matched evidence failed a source/value check.")
-    if any(f.offer_basis == "superseded" and any(i.startswith("Marked superseded without") for i in checks[f.id].issues)
-           for f in failed):
+    if any(f.offer_basis == "superseded" and any(i.startswith("Marked superseded without a precedence clause covering")
+                                                 for i in checks[f.id].issues) for f in failed):
+        issues.append("A statement labelled superseded is outside the scope of the bid's revision clause; it may still "
+                      "govern and conflict with the other evidence.")
+    elif any(f.offer_basis == "superseded" and any(i.startswith("Marked superseded without") for i in checks[f.id].issues)
+             for f in failed):
         # Without a precedence clause the "older" statement still stands and may contradict the others.
         issues.append("A statement labelled superseded has no precedence clause in this bid; it may still govern and "
                       "conflict with the other evidence.")
@@ -155,6 +166,16 @@ def evaluate_cell(s: ScopeItem, b: Bid, ids: list[str], checks: dict[str, Eviden
                     "not_extracted")
 
     mode = criterion(s)
+    if mode == "present":
+        # A located quote about a different service must not satisfy this requirement.
+        off_topic = [f for f in governing if not subject_overlap(s, f)]
+        if off_topic and len(off_topic) == len(governing):
+            issues.append(f"{TOPIC_MISMATCH} ({', '.join(f.id for f in off_topic)}); confirm the match or correct it.")
+            return cell("qualified", "unknown", "The linked statement is about a different subject, so it does not "
+                        "establish this requirement.", "not_extracted")
+        if off_topic:
+            notes.append("Linked evidence about a different subject ignored: " + ", ".join(f.id for f in off_topic) + ".")
+            governing = [f for f in governing if f not in off_topic]
 
     def status_of(f: Fact) -> str:
         if f.kind == "price" or f.offer_basis == "allowance":
@@ -401,7 +422,9 @@ def plain_issue(issue: str) -> str:
     """Reviewer-facing wording for a verification issue."""
     table = [("Tax basis", "the quote does not say whether this amount includes or excludes tax"),
              ("Unit/currency", "the currency or unit is not stated beside the amount"),
+             ("Marked superseded without a precedence clause covering", "it is labelled as an older revision, but the bid's revision clause is limited to other terms"),
              ("Marked superseded without", "it is labelled as an older revision, but the bid never says which revision governs"),
+             ("Comparator mismatch", "the typed comparator contradicts the requirement wording"),
              ("Schedule start event", "the event the period is counted from is not stated"),
              ("Context (table header", "the table heading it was read under could not be found on the page"),
              ("Numeric value cannot", "the number could not be read safely"),
@@ -563,11 +586,19 @@ def build_report(documents: list[Document], scope: list[ScopeItem], bids: list[B
                 c.value_valid = False
                 c.issues.append("The cited page is readable; an unread-page dependency is unsupported.")
             checks[u.id] = c
-        has_precedence = any(usable(checks[p.id]) for p in b.precedence)
+        verified_precedence = [p for p in b.precedence if usable(checks[p.id])]
         for f in b.facts:
-            if f.offer_basis == "superseded" and not has_precedence:
+            if f.offer_basis != "superseded":
+                continue
+            if not verified_precedence:
                 checks[f.id].value_valid = False
                 checks[f.id].issues.append("Marked superseded without a verified precedence clause in this bid.")
+            elif not any(precedence_covers(p, f) for p in verified_precedence):
+                # "Revision B supersedes Revision A price only" cannot erase a scope exclusion.
+                checks[f.id].value_valid = False
+                checks[f.id].issues.append("Marked superseded without a precedence clause covering this subject: "
+                                           + "; ".join(f'{p.id} is limited ("{p.source.quote[:100]}")' for p in verified_precedence)
+                                           + ".")
     match_map = {}
     for bm in matches:
         if bm.bid_id in match_map or bm.bid_id not in {b.id for b in bids}:
@@ -597,6 +628,7 @@ def build_report(documents: list[Document], scope: list[ScopeItem], bids: list[B
         cell.scope_status, cell.compliance_status = o.scope_status, o.compliance_status
         cell.rationale = f"Human classification: {o.reason}"
         cell.human_reviewed = True
+        cell.issues = [i for i in cell.issues if not i.startswith(TOPIC_MISMATCH)]
         # Preserve evidence problems: a manual override does not certify source truth.
     by_id = {s.id: s for s in scope}
     adjustment_lookup = {}
@@ -618,6 +650,29 @@ def build_report(documents: list[Document], scope: list[ScopeItem], bids: list[B
     for c in inputs.price_confirmations:
         if c.bid_id not in match_map:
             raise ValueError("Price confirmation references an unknown bid.")
+    seen_approval = set()
+    for a in inputs.interpretation_approvals:
+        key = (a.bid_id, a.scope_item_id)
+        if key not in pairs or key in seen_approval:
+            raise ValueError("Interpretation approval references an unknown or duplicate cell.")
+        seen_approval.add(key)
+    approved_cells = seen_approval
+    # Specification coverage: the baseline the bids are compared against.
+    bid_doc_ids = {b.document_id for b in bids}
+    spec_docs = [d for d in documents if d.id not in bid_doc_ids]
+    fingerprint = scope_fingerprint(scope)
+    approval = inputs.baseline_approval
+    baseline_ok = approval is not None and approval.scope_fingerprint == fingerprint
+    unread_spec = unread_spec_pages(spec_docs)
+    missing_clauses = uncovered_clauses(spec_docs, scope)
+    spec_blockers, spec_unresolved = [], False
+    if unread_spec and not (baseline_ok and approval.unread_pages_reviewed):
+        spec_unresolved = True
+        spec_blockers.append(f"Specification page(s) {', '.join(unread_spec)} could not be read; requirements on them "
+                             "may be missing from the comparison. Review them (OCR/manual) and approve the baseline.")
+    if missing_clauses and not baseline_ok:
+        spec_blockers.append(f"{len(missing_clauses)} requirement-like specification clause(s) are not in the extracted "
+                             "requirement list (e.g. " + missing_clauses[0] + "). Add them or approve the baseline as complete.")
     eval_date = inputs.evaluation_date
     adjustments = []
     totals = []
@@ -625,7 +680,7 @@ def build_report(documents: list[Document], scope: list[ScopeItem], bids: list[B
         doc = docs[b.document_id]
         vendor_facts = [f for f in b.facts if f.kind == "vendor" and usable(checks[f.id])]
         vendor = vendor_facts[0].value_text if vendor_facts else f"Unverified vendor ({b.id})"
-        blockers = list(b.issues) + list(doc.issues) + list(scope_issues)
+        blockers = list(b.issues) + list(doc.issues) + list(scope_issues) + spec_blockers
         blockers += [f"{u.id}: unread-page dependency failed verification." for u in b.unread_dependencies if not usable(checks[u.id])]
         native, cur, tax, raw_branches, options, price_issues = price_view(b, checks, inputs)
         price_state, price_reason, settled = "verified" if native is not None else "missing", "", set()
@@ -689,7 +744,7 @@ def build_report(documents: list[Document], scope: list[ScopeItem], bids: list[B
         eligibility = "eligible"
         if any(not p.readable for p in doc.pages):
             eligibility = "unresolved"
-        if must_scope_issue:
+        if must_scope_issue or spec_unresolved:
             eligibility = "unresolved"
         # Validity/expiry as of the recorded evaluation date.
         if eval_date is not None:
@@ -854,13 +909,32 @@ def build_report(documents: list[Document], scope: list[ScopeItem], bids: list[B
             reasons.append("This candidate is conditional on the listed assumptions and confirmations.")
     elif not open_totals:
         reasons = ["Every bid fails at least one must-have requirement."]
+    # Review gates: located quotes alone never clear a preferred outcome.
+    gates = []
+    if approval is None:
+        gates.append("Approve the requirement baseline: check each requirement's comparator, value and unit "
+                     "against the specification, and that no requirement is missing.")
+    elif not baseline_ok:
+        gates.append("The requirement list changed after the baseline was approved; approve it again.")
+    review_cells = critical_semantic_cells(scope, matrix, candidate.bid_id if candidate else None)
+    pending_cells = [c for c in review_cells if not c.human_reviewed and (c.bid_id, c.scope_item_id) not in approved_cells]
+    if pending_cells:
+        gates.append("Confirm that the evidence supports these must-have matches (quote located, meaning not machine-"
+                     "checked): " + ", ".join(f"{c.bid_id}/{c.scope_item_id}" for c in pending_cells) + ".")
+    if status == "preferred" and gates:
+        status = "provisional"
+        reasons.append("Not preferred until a reviewer clears the open review gates.")
     all_checks = list(checks.values())
     evidence_rate = sum(usable(c) for c in all_checks) / max(1, len(all_checks))
     resolved_rate = sum(c.compliance_status != "unknown" and not c.issues for c in matrix) / len(matrix)
-    # An evidence readiness indicator, deliberately not a calibrated probability.
-    score = round((evidence_rate + resolved_rate) / 2, 3)
+    review_total = 1 + len(review_cells)
+    review_rate = (int(baseline_ok) + len(review_cells) - len(pending_cells)) / review_total
+    # An evidence readiness indicator, deliberately not a calibrated probability. It cannot reach 1.0
+    # while the baseline or critical interpretations are unreviewed.
+    score = round((evidence_rate + resolved_rate + review_rate) / 3, 3)
     decision = Decision(status=status, candidate_bid_id=candidate.bid_id if candidate else None, reasons=reasons,
-                        blockers=blockers, score=score, needs_human_review=status != "preferred")
+                        blockers=blockers, score=score, needs_human_review=status != "preferred" or bool(gates),
+                        review_gates=gates, scope_fingerprint=fingerprint)
     questions = []
     for c in matrix:
         if c.scope_status != "included" or c.compliance_status != "meets" or c.issues:
@@ -887,8 +961,28 @@ def build_report(documents: list[Document], scope: list[ScopeItem], bids: list[B
                   audit_events=audit, run_stats=stats or (previous.run_stats if previous else {}))
 
 
+def critical_semantic_cells(scope: list[ScopeItem], matrix: list[Cell], bid_id: str | None) -> list[Cell]:
+    """Must-have presence requirements a bid 'meets' only through a semantic match of linked evidence."""
+    if bid_id is None:
+        return []
+    by_id = {s.id: s for s in scope}
+    return [c for c in matrix if c.bid_id == bid_id and by_id[c.scope_item_id].must_have
+            and criterion(by_id[c.scope_item_id]) == "present" and c.compliance_status == "meets"]
+
+
 def recalculate(report: Report, inputs: ComparisonInputs, scope: list[ScopeItem] | None = None) -> Report:
-    return build_report(report.documents, scope or report.scope, report.bids, report.matches, inputs,
+    scope = scope or report.scope
+    ids = {s.id for s in scope}
+    removed = {s.id for s in report.scope} - ids
+    if removed and any(set(f.requirement_ids) & removed for b in report.bids for f in b.facts):
+        raise ValueError(f"Requirements {sorted(removed)} have linked supplier evidence; mark them not must-have "
+                         "instead of deleting them.")
+    # Reviewer-added requirements start with no linked evidence in every bid (not_extracted, never 'excluded').
+    matches = [BidMatches(bid_id=bm.bid_id, matches=[m for m in bm.matches if m.scope_item_id in ids]
+                          + [Match(scope_item_id=s.id, fact_ids=[]) for s in scope
+                             if s.id not in {m.scope_item_id for m in bm.matches}])
+               for bm in report.matches]
+    return build_report(report.documents, scope, report.bids, matches, inputs,
                         project=report.project, mode=report.mode, previous=report)
 
 

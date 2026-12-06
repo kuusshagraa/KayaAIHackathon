@@ -4,11 +4,13 @@ from dotenv import load_dotenv
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from .engine import build_report
+from .engine import build_report, check_scope
+from .gates import scope_fingerprint, uncovered_clauses, unread_spec_pages
 from .ingest import Store
 from .pipeline import analyze_registered, demo
 from .provider import create_provider
-from .schemas import Bid, BidMatches, ComparisonInputs, Report, ScopeItem
+from .schemas import Bid, BidMatches, ComparisonInputs, Document, EvidenceCheck, Record, Report, ScopeItem
+from .verify import usable, verify_fact, verify_source
 from .uploads import DocumentReceipt, receive_pdf
 
 load_dotenv()
@@ -32,18 +34,61 @@ def sample_comparison(priced_warranty: bool = True) -> Report:
     return demo(Store(), priced_warranty=priced_warranty)
 
 
-@mcp.tool()
-def extract_scope(spec_document_id: str) -> list[ScopeItem]:
-    """Extract source-cited requirements from one registered spec using the configured live provider (default Gemini). Requires its API key."""
-    with create_provider() as provider:
-        return provider.extract_scope(Store().load(spec_document_id))
+class ScopeDraft(Record):
+    """Model-extracted requirements with their deterministic checks. Not an approved baseline."""
+    status: Literal["draft_unverified"] = "draft_unverified"
+    review_required: Literal[True] = True
+    scope: list[ScopeItem]
+    checks: dict[str, EvidenceCheck]
+    failed_requirement_ids: list[str]
+    unread_spec_pages: list[str]
+    uncovered_clauses: list[str]
+    scope_fingerprint: str
+    next_step: str = ("Do not treat these requirements as authoritative. A reviewer approves the baseline (passing "
+                      "scope_fingerprint as comparison_inputs.baseline_approval) after fixing failed checks, reading "
+                      "unread pages and adding uncovered clauses; then call level_bids.")
+
+
+class BidDraft(Record):
+    """Model-extracted supplier facts with their deterministic source checks. Not verified conclusions."""
+    status: Literal["draft_unverified"] = "draft_unverified"
+    review_required: Literal[True] = True
+    bid: Bid
+    checks: dict[str, EvidenceCheck]
+    failed_fact_ids: list[str]
+    next_step: str = ("Facts are drafts: a located quote is not a verified interpretation. Pass the bid with matches to "
+                      "level_bids, which rechecks every source and applies review gates before any recommendation.")
+
+
+def scope_draft(doc: Document, scope: list[ScopeItem]) -> ScopeDraft:
+    docs = {doc.id: doc}
+    checks = {s.id: check_scope(s, docs) for s in scope}
+    return ScopeDraft(scope=scope, checks=checks, failed_requirement_ids=[i for i, c in checks.items() if not usable(c)],
+                      unread_spec_pages=unread_spec_pages([doc]), uncovered_clauses=uncovered_clauses([doc], scope),
+                      scope_fingerprint=scope_fingerprint(scope))
+
+
+def bid_draft(doc: Document, bid: Bid) -> BidDraft:
+    docs = {doc.id: doc}
+    checks = {f.id: verify_fact(f, docs) for f in bid.facts}
+    checks |= {x.id: verify_source(x.source, docs) for x in (*bid.precedence, *bid.unread_dependencies, *bid.silence)}
+    return BidDraft(bid=bid, checks=checks, failed_fact_ids=[i for i, c in checks.items() if not usable(c)])
 
 
 @mcp.tool()
-def extract_bid(bid_document_id: str, bid_id: str, scope: list[ScopeItem] | None = None) -> Bid:
-    """Extract one registered supplier PDF using the configured live provider. Pass the scope from extract_scope for requirement-guided extraction with a coverage re-read (facts carry requirement IDs). Requires its API key."""
+def extract_scope(spec_document_id: str) -> ScopeDraft:
+    """Extract source-cited requirements from one registered spec using the configured live provider (default Gemini). Requires its API key. Returns a draft_unverified envelope with per-requirement checks, comparator conflicts, unread spec pages and requirement-like clauses missing from the list. The baseline must be reviewed before a preferred outcome."""
+    doc = Store().load(spec_document_id)
     with create_provider() as provider:
-        return provider.extract_bid(Store().load(bid_document_id), bid_id, scope)
+        return scope_draft(doc, provider.extract_scope(doc))
+
+
+@mcp.tool()
+def extract_bid(bid_document_id: str, bid_id: str, scope: list[ScopeItem] | None = None) -> BidDraft:
+    """Extract one registered supplier PDF using the configured live provider. Pass the scope from extract_scope for requirement-guided extraction with a coverage re-read (facts carry requirement IDs). Requires its API key. Returns a draft_unverified envelope with per-fact source checks; use level_bids for conclusions."""
+    doc = Store().load(bid_document_id)
+    with create_provider() as provider:
+        return bid_draft(doc, provider.extract_bid(doc, bid_id, scope))
 
 
 @mcp.tool()

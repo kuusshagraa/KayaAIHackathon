@@ -32,6 +32,11 @@ def workbook_bytes(report: Report) -> bytes:
                         literal("; ".join(f"{b.status}: {b.native_currency} {b.native_amount} -> {b.amount} (subtotal {b.subtotal}; {', '.join(b.fact_ids)})" for b in t.price_branches)),
                         literal("; ".join(t.excluded_options)),literal(", ".join(t.evidence_blocked)),
                         PRICE_STATE_LABELS[t.price_state],literal(t.price_reason),literal("; ".join(t.notes))])
+    approval = report.inputs.baseline_approval
+    summary.append(["Requirement baseline", literal("Approved by " + approval.approved_by)
+                    if approval and approval.scope_fingerprint == report.decision.scope_fingerprint else "NOT APPROVED"])
+    for gate in report.decision.review_gates:
+        summary.append(["Review gate",literal(gate)])
     for issue in report.decision.blockers:
         summary.append(["Review",literal(issue)])
     grid=wb.create_sheet("Leveling Grid")
