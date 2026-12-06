@@ -152,22 +152,51 @@ Tools:
 | `level_bids` | Typed scope, bid extractions, evidence matches and inputs → revalidated report. Optional `source_mode` labels caller-declared demo/live extraction provenance; this tool makes no model calls. |
 | `draft_clarifications` | Revalidate a report and return question drafts; never send them. |
 
-Example host configuration; replace the absolute paths with your checkout location:
+### Connect an MCP host, end to end
+
+1. **Install** (Quick start above) and, for live tools, put `GEMINI_API_KEY` in the checkout's `.env`. The server loads that `.env` from the checkout regardless of the host's working directory, so the key never needs to go in the host config.
+2. **Add the server to the host.** Replace `<CHECKOUT>` with the absolute path of this folder, using forward slashes (for example `D:/code/kayaAiHackathon`):
 
 ```json
 {
   "mcpServers": {
     "bidlevel": {
-      "command": "C:/Users/Kusha/Desktop/kayaAiHackathon/.venv/Scripts/python.exe",
+      "command": "<CHECKOUT>/.venv/Scripts/python.exe",
       "args": ["-m", "bidlevel.server"],
-      "cwd": "C:/Users/Kusha/Desktop/kayaAiHackathon",
-      "env": {"BIDLEVEL_PROVIDER": "gemini", "BIDLEVEL_STORE": "C:/Users/Kusha/Desktop/kayaAiHackathon/.bidlevel"}
+      "env": {
+        "PYTHONPATH": "<CHECKOUT>",
+        "BIDLEVEL_PROVIDER": "gemini",
+        "BIDLEVEL_STORE": "<CHECKOUT>/.bidlevel"
+      }
     }
   }
 }
 ```
 
-If a host ignores `cwd`, start from the checkout or install the package editable first. Configure `GEMINI_API_KEY` securely in the host environment or checkout's `.env` for live tools. Tested against the official Python SDK 2.3.0 over an actual stdio subprocess. **Direct private Amber integration has not been tested.**
+   `PYTHONPATH` is required: `requirements.lock` installs the dependencies but not the `bidlevel` package itself, and some hosts (Claude Desktop, for example) ignore `cwd`. Without it the server fails with `ModuleNotFoundError: No module named 'bidlevel'`. Installing with `pip install -e . --no-deps` is an alternative. On macOS/Linux the interpreter is `<CHECKOUT>/.venv/bin/python`.
+   - **Claude Desktop:** paste the block into `claude_desktop_config.json` (Settings → Developer → Edit Config), then restart the app.
+   - **Claude Code:** `claude mcp add bidlevel -e PYTHONPATH=<CHECKOUT> -e BIDLEVEL_STORE=<CHECKOUT>/.bidlevel -- <CHECKOUT>/.venv/Scripts/python.exe -m bidlevel.server`
+   - **Your own client (Amber-style):** launch the same command over stdio with the MCP SDK; `bidlevel/amber.py` and `scripts/smoke_mcp.py` are working examples.
+3. **Check the connection:** the host should list the seven tools above. Ask it to run `sample_comparison`; this needs no API key.
+4. **Get documents to the server.**
+   - **Programmatic client:** call `upload_document` per PDF. Your code, not the model, base64-encodes the bytes and computes the SHA-256.
+   - **Chat host** (a model cannot reliably write megabytes of base64): register the PDFs on the server machine instead, with `BIDLEVEL_STORE` set to the same store the host config uses (from the checkout, the default `.bidlevel` matches the config above):
+
+     ```powershell
+     .\.venv\Scripts\python.exe -m bidlevel.cli register data/demo/project-spec.pdf --input-root data/demo
+     ```
+
+     Each call prints a `document_id`; give those IDs to the host.
+5. **Run the comparison:** `analyze_package(spec_id, bid_ids, comparison_inputs)`. As a two-step alternative, call `extract_scope` / `extract_bid`, review the drafts, then call `level_bids`.
+6. **Read the result:**
+   - `decision.status` (preferred / provisional / withheld)
+   - `decision.needs_human_review`
+   - `decision.review_gates`
+   - blockers and cited evidence
+
+   If review is needed, call `draft_clarifications` and hand the drafts to a person. The server never sends messages or awards contracts.
+
+Verified on Windows with the official Python SDK 2.3.0: the server was launched as a real stdio subprocess from an unrelated working directory with `PYTHONPATH` set; it listed all seven tools, `sample_comparison` succeeded, and the `.env` key was found. The Claude Desktop and Claude Code steps follow those hosts' documented config formats but were not run here. **Direct private Amber integration has not been tested.** The server speaks stdio only, so the host must run on the same machine. A cloud-hosted caller would need an HTTP transport and authentication, which are not built.
 
 ## Verification
 
