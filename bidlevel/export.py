@@ -1,6 +1,7 @@
 from io import BytesIO
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill, Alignment
+from .engine import PRICE_STATE_LABELS
 from .schemas import Report
 
 
@@ -20,29 +21,40 @@ def workbook_bytes(report: Report) -> bytes:
                 ["Candidate", vendors.get(report.decision.candidate_bid_id, "Withheld")],
                 ["Evidence readiness (uncalibrated)",report.decision.score],
                 ["Important", "Estimates are not supplier quotations. Recalculate in the app after edits."],
-                [], ["Supplier","Base","Known adjustments","Known subtotal","Complete total","Scenario total","Unpriced gaps","Eligible"]]:
+                [], ["Supplier","Base","Known adjustments","Known subtotal","Complete total","Scenario total","Unpriced gaps","Eligibility",
+                      "Quoted currency","Quoted base","FX basis","Tax basis","Preserved price branches","Unelected options","Unread governing terms",
+                      "Price status","Price note","AI notes (unverified, not blocking)"]]:
         summary.append([literal(x) for x in row])
     for t in report.totals:
         summary.append([literal(t.vendor),literal(t.base),literal(t.known_adjustments),literal(t.known_subtotal),
-                        literal(t.complete_adjusted_total),literal(t.scenario_total),literal(", ".join(t.unpriced_gaps)),t.eligible])
+                        literal(t.complete_adjusted_total),literal(t.scenario_total),literal(", ".join(t.unpriced_gaps)),t.eligibility,
+                        literal(t.native_currency),literal(t.native_base),literal(t.fx_note),t.tax_basis,
+                        literal("; ".join(f"{b.status}: {b.native_currency} {b.native_amount} -> {b.amount} (subtotal {b.subtotal}; {', '.join(b.fact_ids)})" for b in t.price_branches)),
+                        literal("; ".join(t.excluded_options)),literal(", ".join(t.evidence_blocked)),
+                        PRICE_STATE_LABELS[t.price_state],literal(t.price_reason),literal("; ".join(t.notes))])
     for issue in report.decision.blockers:
         summary.append(["Review",literal(issue)])
     grid=wb.create_sheet("Leveling Grid")
-    grid.append(["Requirement","Description","Supplier","Scope","Compliance","Evidence IDs","Rationale","Issues"])
+    grid.append(["Requirement","Description","Supplier","Scope","Compliance","Evidence IDs","Rationale","Issues","Absence basis","Superseded evidence","Unelected alternates"])
     colors={"meets":"D9F0E8","deviates":"F9D9D9","unknown":"FFF0C9","not_applicable":"E9EDF2"}
     for c in report.matrix:
         grid.append([literal(c.scope_item_id),literal(spec[c.scope_item_id]),literal(vendors[c.bid_id]),c.scope_status,c.compliance_status,
-                     literal(", ".join(c.evidence_ids)),literal(c.rationale),literal("; ".join(c.issues))])
+                     literal(", ".join(c.evidence_ids)),literal(c.rationale),literal("; ".join(c.issues)),c.absence_basis,
+                     literal(", ".join(c.superseded_ids)),literal(", ".join(c.alternate_ids))])
         grid.cell(grid.max_row,5).fill=PatternFill("solid",fgColor=colors[c.compliance_status])
     evidence=wb.create_sheet("Evidence")
     evidence.append(["ID","Document","SHA-256","Physical page","Exact quote","Location check","Value check","Issues"])
     docs={d.id:d for d in report.documents}
-    for identifier,source in [(s.id,s.source) for s in report.scope]+[(f.id,f.source) for b in report.bids for f in b.facts]:
+    items=[(s.id,s.source) for s in report.scope]+[(f.id,f.source) for b in report.bids for f in b.facts]
+    items+=[(x.id,x.source) for b in report.bids for x in (*b.precedence,*b.unread_dependencies,*b.silence)]
+    for identifier,source in items:
         check=report.checks[identifier]
         evidence.append([literal(identifier),literal(docs[source.document_id].name),source.file_hash,source.page_index,literal(source.quote),
                          check.location,check.value_valid,literal("; ".join(check.issues))])
     ledger=wb.create_sheet("Adjustments")
     ledger.append(["Adjustment","Supplier","Scope IDs","Economic group","User estimate","Included allowance","Net delta","Currency","Reason","Actor"])
+    for r in report.inputs.fx_rates:
+        ledger.append(["FX",literal(f"{r.from_currency}->{r.to_currency}"),"","",literal(r.rate),"","",r.to_currency,literal(r.provenance),literal(r.approved_by)])
     for a in report.adjustments:
         ledger.append([literal(a.id),literal(vendors[a.bid_id]),literal(", ".join(a.scope_item_ids)),literal(a.pricing_group),
                        literal(a.amount),literal(a.included_allowance),literal(a.net_delta),report.inputs.currency,literal(a.reason),literal(a.actor)])

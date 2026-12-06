@@ -36,3 +36,22 @@ def test_dashboard_gap_scenario_and_recalculation(tmp_path,monkeypatch):
     assert not app.exception
     assert next(t for t in app.text_input if t.label=="Model").value.startswith("claude-")
     assert next(t for t in app.text_input if t.label=="Claude API key (this session only)").value==""
+
+
+def test_open_saved_live_analysis_excludes_newer_demo(tmp_path,monkeypatch):
+    monkeypatch.setenv("BIDLEVEL_STORE",str(tmp_path))
+    from bidlevel.ingest import Store
+    from bidlevel.pipeline import demo
+    from streamlit.testing.v1 import AppTest
+    store=Store(tmp_path)
+    live=demo(store).model_copy(update={"mode":"live","project":"Saved live analysis"})
+    store.save(live)
+    demo(store)  # A newer demo must not conceal the completed live run.
+    (store.root/'runs'/'partial-test.json').write_text('{}',encoding='utf-8')
+    app=AppTest.from_file(Path(__file__).resolve().parents[1]/"app.py",default_timeout=45).run()
+    app.radio[0].set_value("Analyze your PDFs").run()
+    next(b for b in app.button if b.label=="Open latest completed analysis").click().run()
+    assert not app.exception
+    assert app.session_state["report"].run_id==live.run_id
+    assert app.session_state["report"].mode=="live"
+    assert app.session_state["report"].project=="Saved live analysis"

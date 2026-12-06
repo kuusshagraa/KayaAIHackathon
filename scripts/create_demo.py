@@ -45,6 +45,7 @@ scope=[]
 for rid,description,category,comparator,expected,unit,must,quote in requirements:
     scope.append(dict(id=rid, description=description, category=category, comparator=comparator, expected=expected,
                       unit=unit, must_have=must, trigger="purchase order" if category=="schedule" else "",
+                      cost_bearing=True if rid=="S-05" else None,
                       source=dict(filename="project-spec.pdf", page_index=1, quote=quote)))
 
 bids=[];matches=[]

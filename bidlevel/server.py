@@ -1,15 +1,29 @@
 """Local stdio MCP entry point. Diagnostics must never use protocol stdout."""
+from typing import Literal
 from dotenv import load_dotenv
 from mcp.server import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 
 from .engine import build_report
 from .ingest import Store
 from .pipeline import analyze_registered, demo
 from .provider import create_provider
 from .schemas import Bid, BidMatches, ComparisonInputs, Report, ScopeItem
+from .uploads import DocumentReceipt, receive_pdf
 
 load_dotenv()
-mcp = MCPServer("BidLevel", instructions="Evidence-first bid leveling. Register PDFs locally first. Use sample_comparison only for explicitly fictional offline demonstrations. Live tools use BIDLEVEL_PROVIDER (default gemini) and require GEMINI_API_KEY, or ANTHROPIC_API_KEY for claude. Provisional/withheld outcomes require human review.")
+mcp = MCPServer("BidLevel", instructions="Evidence-first bid leveling over local stdio. Send PDF bytes with upload_document (base64 plus SHA-256, maximum 4 MiB each); then use returned document IDs with analyze_package. Server-local CLI registration is also supported. Use sample_comparison only for explicitly fictional offline demonstrations. Live tools use BIDLEVEL_PROVIDER (default gemini) and require its API key. Provisional/withheld outcomes require human review.")
+
+
+@mcp.tool()
+def upload_document(filename: str, pdf_base64: str, expected_sha256: str) -> DocumentReceipt:
+    """Send a PDF to this server over MCP, without any shared-file-path requirement. filename is a basename ending .pdf; pdf_base64 is standard base64 of its raw bytes; expected_sha256 is their lowercase SHA-256. Maximum 4 MiB decoded bytes and 100 pages. Returns a registered document ID, hash and coverage warnings; makes no AI calls. Call once per spec/bid, then analyze_package with those IDs."""
+    try:
+        return receive_pdf(filename, pdf_base64, expected_sha256, Store())
+    except ValueError as exc:
+        # Expected validation failures should be actionable MCP errors, not
+        # unexpected server exceptions with tracebacks in a demo.
+        raise ToolError(str(exc)) from None
 
 
 @mcp.tool()
@@ -26,10 +40,10 @@ def extract_scope(spec_document_id: str) -> list[ScopeItem]:
 
 
 @mcp.tool()
-def extract_bid(bid_document_id: str, bid_id: str) -> Bid:
-    """Independently extract one registered supplier PDF using the configured live provider. Requires its API key."""
+def extract_bid(bid_document_id: str, bid_id: str, scope: list[ScopeItem] | None = None) -> Bid:
+    """Extract one registered supplier PDF using the configured live provider. Pass the scope from extract_scope for requirement-guided extraction with a coverage re-read (facts carry requirement IDs). Requires its API key."""
     with create_provider() as provider:
-        return provider.extract_bid(Store().load(bid_document_id), bid_id)
+        return provider.extract_bid(Store().load(bid_document_id), bid_id, scope)
 
 
 @mcp.tool()
@@ -40,14 +54,18 @@ def analyze_package(spec_document_id: str, bid_document_ids: list[str], comparis
 
 
 @mcp.tool()
-def level_bids(scope: list[ScopeItem], bids: list[Bid], matches: list[BidMatches], comparison_inputs: ComparisonInputs) -> Report:
-    """Compare structured extractions and evidence matches. Source PDFs must be registered; all source/value checks are recomputed. Caller-supplied verification certificates are not accepted."""
+def level_bids(scope: list[ScopeItem], bids: list[Bid], matches: list[BidMatches], comparison_inputs: ComparisonInputs,
+               source_mode: Literal["demo", "live"] = "live") -> Report:
+    """Compare structured extractions and evidence matches. Source PDFs must be registered; all source/value checks are recomputed. source_mode labels caller-declared extraction provenance, not verified model usage. This tool itself makes no model calls. Caller verification certificates are not accepted."""
     store = Store()
     ids = {s.source.document_id for s in scope} | {b.document_id for b in bids}
     for b in bids:
         ids.update(f.source.document_id for f in b.facts)
     docs = [store.load(i) for i in sorted(ids)]
-    report = build_report(docs, scope, bids, matches, comparison_inputs)
+    report = build_report(docs, scope, bids, matches, comparison_inputs, mode=source_mode,
+                          stats={"mode": source_mode, "calls": 0,
+                                 "stats_scope": "level_bids only; no model API calls in this tool",
+                                 "extraction_provenance": "Caller-declared; upstream provider/usage not verified"})
     store.save(report)
     return report
 
@@ -55,7 +73,7 @@ def level_bids(scope: list[ScopeItem], bids: list[Bid], matches: list[BidMatches
 @mcp.tool()
 def draft_clarifications(report: Report) -> list[dict[str, str]]:
     """Revalidate a supplied report's sources and draft questions. Does not send messages or award contracts."""
-    checked = level_bids(report.scope, report.bids, report.matches, report.inputs)
+    checked = level_bids(report.scope, report.bids, report.matches, report.inputs, source_mode=report.mode)
     return checked.clarifications
 
 

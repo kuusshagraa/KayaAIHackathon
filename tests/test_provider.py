@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+import httpx2 as httpx
 from google import genai
 from google.genai import types, errors
 
@@ -41,7 +42,8 @@ def test_factory_defaults_to_gemini_and_validates_key(transport,monkeypatch):
     assert provider.model=="gemini-4-hydrogen"
     client,constructor=transport
     options=constructor.call_args.kwargs["http_options"]
-    assert options.timeout==120000 and options.retry_options.attempts==1
+    assert options.timeout==120000 and options.retry_options.attempts==3
+    assert options.retry_options.http_status_codes==[502,503,504]
     with provider:
         pass
     client.close.assert_called_once()
@@ -65,7 +67,7 @@ def test_gemini_structured_response_and_usage(transport):
     assert result.requirements==[]
     config=client.models.generate_content.call_args.kwargs["config"]
     assert config.response_json_schema==ScopeDraft.model_json_schema()
-    assert config.response_mime_type=="application/json" and config.max_output_tokens==12000
+    assert config.response_mime_type=="application/json" and config.max_output_tokens==32768
     assert provider.stats["input_tokens"]==100
     assert provider.stats["output_tokens"]==20
     assert provider.stats["thinking_tokens"]==5
@@ -90,6 +92,77 @@ def test_invalid_structured_json_is_not_used_or_echoed(transport):
     assert "private_document_text" not in str(caught.value)
 
 
+@pytest.mark.parametrize("field,value",[
+    ("kind","Delta Integrated Switchboards"),("scope_status","not_mentioned"),
+])
+def test_invalid_fact_tags_are_rejected_at_extraction_boundary(transport,field,value):
+    import json
+    fact=dict(page_index=1,quote="Delta Integrated Switchboards",attribute="Supplier",kind="vendor",
+              scope_status="included",value_text="Delta Integrated Switchboards",unit="",trigger="")
+    fact[field]=value
+    transport[0].models.generate_content.return_value=response(json.dumps({"facts":[fact],"commercial_issues":[]}))
+    provider=GeminiProvider(api_key="unit-test-key")
+    with pytest.raises(ValueError,match="required extraction schema") as caught:
+        provider.ask(BidDraft,"input")
+    assert "Delta Integrated Switchboards" not in str(caught.value)
+    sent=transport[0].models.generate_content.call_args.kwargs["config"].response_json_schema
+    assert set(sent["$defs"]["FactDraft"]["properties"]["kind"]["enum"])=={"vendor","price","service","numeric","text","date"}
+
+
+@pytest.mark.parametrize("field,value",[
+    ("category","ratings"),("comparator","greater than"),("expected","five years"),
+])
+def test_invalid_requirement_fields_fail_before_domain_conversion(transport,field,value):
+    import json
+    requirement=dict(page_index=1,quote="Warranty must be 5 years.",description="Warranty",category="commercial",
+                     comparator="gte",expected="5",unit="years",must_have=True,trigger="SAT")
+    requirement[field]=value
+    transport[0].models.generate_content.return_value=response(json.dumps({"requirements":[requirement]}))
+    with pytest.raises(ValueError,match="required extraction schema"):
+        GeminiProvider(api_key="unit-test-key").ask(ScopeDraft,"input")
+
+
+def test_vendor_name_is_accepted_in_value_not_kind(transport,tmp_path):
+    import json
+    fixture=demo(Store(tmp_path))
+    doc=fixture.documents[0]
+    fact=dict(page_index=1,quote="Delta Integrated Switchboards",attribute="Supplier",kind="vendor",
+              scope_status="included",value_text="Delta Integrated Switchboards",unit="",trigger="")
+    transport[0].models.generate_content.return_value=response(json.dumps({"facts":[fact],"commercial_issues":[]}))
+    bid=GeminiProvider(api_key="unit-test-key").extract_bid(doc,"delta")
+    assert bid.facts[0].kind=="vendor"
+    assert bid.facts[0].value_text=="Delta Integrated Switchboards"
+
+
+def test_invalid_fact_response_regenerates_once_without_guessing(transport):
+    import json
+    fact=dict(page_index=1,quote="Delta Integrated Switchboards",attribute="Supplier",kind="vendor",
+              scope_status="included",value_text="Delta Integrated Switchboards",unit="",trigger="")
+    bad=dict(fact,kind="Delta Integrated Switchboards")
+    client,_=transport
+    client.models.generate_content.side_effect=[
+        response(json.dumps({"facts":[bad],"commercial_issues":[]})),
+        response(json.dumps({"facts":[fact],"commercial_issues":[]})),
+    ]
+    provider=GeminiProvider(api_key="unit-test-key")
+    result=provider.ask(BidDraft,"Original evidence")
+    assert result.facts[0].kind=="vendor"
+    assert provider.stats["calls"]==2 and provider.stats["schema_regenerations"]==1
+    assert client.models.generate_content.call_count==2
+    assert all(call.kwargs['model']==provider.model for call in client.models.generate_content.call_args_list)
+    assert "Original evidence" in client.models.generate_content.call_args.kwargs['contents']
+
+
+def test_invalid_fields_stop_after_one_regeneration(transport):
+    client,_=transport
+    client.models.generate_content.return_value=response('{"unexpected":"private input"}')
+    provider=GeminiProvider(api_key="unit-test-key")
+    with pytest.raises(ValueError,match="after one regeneration") as caught:
+        provider.ask(ScopeDraft,"input")
+    assert client.models.generate_content.call_count==2
+    assert "private input" not in str(caught.value)
+
+
 @pytest.mark.parametrize("code,message",[(429,"quota/rate limit"),(403,"access was denied"),(404,"model not found"),(500,"request failed")])
 def test_provider_errors_are_safe_and_never_fall_back(transport,code,message):
     client,_=transport
@@ -100,6 +173,53 @@ def test_provider_errors_are_safe_and_never_fall_back(transport,code,message):
     assert "unit-test-key" not in str(caught.value)
     client.models.generate_content.assert_called_once()
     assert provider.stats["calls"]==1
+
+
+@pytest.mark.parametrize("failure,message",[
+    (httpx.ConnectError("secret-key private request"),"Could not connect securely"),
+    (httpx.ConnectTimeout("secret-key private request"),"timed out"),
+    (httpx.ReadTimeout("secret-key private request"),"timed out"),
+    (httpx.ProxyError("secret-key private request"),"Could not connect securely"),
+])
+def test_transport_errors_are_actionable_and_sanitized(transport,failure,message):
+    client,_=transport
+    client.models.generate_content.side_effect=failure
+    with pytest.raises(ValueError,match=message) as caught:
+        GeminiProvider(api_key="unit-test-key").ask(ScopeDraft,"private input")
+    assert "secret-key" not in str(caught.value)
+    assert "private request" not in str(caught.value)
+    client.models.generate_content.assert_called_once()
+
+
+@pytest.mark.parametrize("statuses,expected_calls",[
+    ([503,503,200],3),([503,503,503],3),([429],1),([403],1),
+])
+def test_sdk_retries_only_temporary_server_errors(monkeypatch,statuses,expected_calls):
+    """Exercise the real SDK retry transport without a network or model call."""
+    real_client=genai.Client
+    requests=[]
+    def handle(request):
+        requests.append(request)
+        code=statuses[len(requests)-1]
+        body=(response().model_dump(mode="json",by_alias=True,exclude_none=True) if code==200
+              else {"error":{"code":code,"message":"private upstream error","status":"UNAVAILABLE"}})
+        return httpx.Response(code,json=body)
+    def client_with_mock_transport(**kwargs):
+        options=kwargs["http_options"]
+        options.client_args={"transport":httpx.MockTransport(handle)}
+        options.retry_options.initial_delay=0.001
+        options.retry_options.max_delay=0.002
+        return real_client(**kwargs)
+    monkeypatch.setattr(genai,"Client",client_with_mock_transport)
+    with GeminiProvider(api_key="unit-test-key",model="gemini-test") as provider:
+        if statuses[-1]==200:
+            assert provider.ask(ScopeDraft,"test").requirements==[]
+        else:
+            with pytest.raises(ValueError) as caught:provider.ask(ScopeDraft,"test")
+            assert "private upstream error" not in str(caught.value)
+            if statuses[0]==503:assert "after 3 attempts" in str(caught.value)
+    assert len(requests)==expected_calls
+    assert len({str(r.url) for r in requests})==1
 
 
 def test_thinking_tokens_are_included_in_user_price_estimate(transport,monkeypatch):
@@ -116,7 +236,8 @@ def test_gemini_pipeline_with_real_pdfs_and_mocked_responses(transport,tmp_path)
     fixture=demo(store)
     scope_draft={"requirements":[dict(description=s.description,category=s.category,comparator=s.comparator,
                                      expected=str(s.expected) if s.expected is not None else None,unit=s.unit,
-                                     must_have=s.must_have,trigger=s.trigger,page_index=s.source.page_index,quote=s.source.quote)
+                                     must_have=s.must_have,trigger=s.trigger,cost_bearing=s.cost_bearing,
+                                     page_index=s.source.page_index,quote=s.source.quote)
                                  for s in fixture.scope]}
     replies=[response(ScopeDraft.model_validate(scope_draft).model_dump_json())]
     for i,bid in enumerate(fixture.bids[:2],1):

@@ -14,3 +14,6 @@ prototype-artifacts/
 backups/
 output/
 tmp/
+# Exported leveling reports (JSON/Excel downloads) stay local.
+bidlevel-v*.json
+bidlevel-v*.xlsx

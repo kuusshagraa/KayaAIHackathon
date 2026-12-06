@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import time
+from datetime import date
 import subprocess
 import sys
 from pathlib import Path
@@ -15,8 +16,8 @@ from .schemas import Bid, BidMatches, ComparisonInputs, ScopeItem
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def demo(store: Store | None = None, *, priced_warranty=True):
-    store = store or Store()
+def demo_data() -> dict:
+    """Read fixture definitions; generate missing client-side sample PDFs."""
     data = json.loads((ROOT / "data" / "demo" / "extractions.json").read_text(encoding="utf-8"))
     if any(not (ROOT / "data" / "demo" / filename).is_file() for filename in data["documents"]):
         # PDFs are deliberately gitignored. Rebuild only the disclosed fictional
@@ -24,6 +25,12 @@ def demo(store: Store | None = None, *, priced_warranty=True):
         subprocess.run([sys.executable, str(ROOT / "scripts" / "create_demo.py")],
                        cwd=ROOT, check=True, capture_output=True, text=True)
         data = json.loads((ROOT / "data" / "demo" / "extractions.json").read_text(encoding="utf-8"))
+    return data
+
+
+def demo(store: Store | None = None, *, priced_warranty=True):
+    store = store or Store()
+    data = demo_data()
     docs = {}
     for filename in data["documents"]:
         path = ROOT / "data" / "demo" / filename
@@ -68,7 +75,7 @@ def analyze_registered(spec_document_id: str, bid_document_ids: list[str], input
     bids, matches = [], []
     for i, doc in enumerate(bid_docs, 1):
         progress(f"Reading bid {i}/{len(bid_docs)} · {doc.name}")
-        b = provider.extract_bid(doc, f"bid-{i}")
+        b = provider.extract_bid(doc, f"bid-{i}", scope)
         progress(f"Matching evidence for bid {i}/{len(bid_docs)}")
         matches.append(provider.match(scope, b))
         bids.append(b)
@@ -78,6 +85,9 @@ def analyze_registered(spec_document_id: str, bid_document_ids: list[str], input
                                      "bid": b.model_dump(mode="json"), "matches": matches[-1].model_dump(mode="json"),
                                      "stats": provider.stats}, indent=2), encoding="utf-8")
     progress("Checking citations, compliance and comparison totals…")
+    if inputs.evaluation_date is None:
+        # Validity/expiry is judged as of a recorded date, never an implicit clock.
+        inputs = inputs.model_copy(update={"evaluation_date": date.today()})
     stats = dict(provider.stats, wall_seconds=round(time.monotonic() - started, 2))
     report = build_report([spec, *bid_docs], scope, bids, matches, inputs, stats=stats)
     store.save(report)

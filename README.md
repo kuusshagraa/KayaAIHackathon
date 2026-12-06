@@ -35,7 +35,7 @@ The app, CLI and MCP server all use this provider configuration. An API key ente
 
 Google's free-tier terms may allow submitted content to improve its products. Use the disclosed fictional/public hackathon data rather than confidential bids. See [pricing and free-tier details](https://ai.google.dev/gemini-api/docs/pricing).
 
-Upload one specification and **2–8 distinct digital bid PDFs**, one PDF per vendor. Each file is limited to 20 MB and 100 pages; a package is limited to 350,000 extracted characters. Live extraction transmits text to the selected provider (Google for Gemini, Anthropic for Claude). The prototype makes one scope call and extraction/matching calls per bid; it has no automatic second opinion. Gemini uses one request attempt and a 120-second timeout. A quota/rate-limit error stops the run with an actionable message; **there is no automatic model or provider fallback**. It never enables paid billing. A paid project may still incur charges, and there is no aggregate spend cap yet.
+Upload one specification and **2–8 distinct digital bid PDFs**, one PDF per vendor. Each file is limited to 20 MB and 100 pages; a package is limited to 350,000 extracted characters. Live extraction transmits text to the selected provider (Google for Gemini, Anthropic for Claude). The prototype makes one scope call and extraction/matching calls per bid; it has no automatic second opinion. Extraction schemas share the domain enums (fact kind, scope status, requirement category and comparator). A complete but schema-invalid Gemini answer gets at most one fresh generation from the original evidence on the same model; no field values are silently coerced. This extra call is included in token/call statistics, with `schema_regenerations` recorded separately. Gemini uses a 120-second request timeout and at most 3 attempts on the same model for temporary HTTP 502/503/504 failures (short exponential backoff); the SDK may also retry connection/time-out failures. Quota/rate-limit and access errors stop without an application retry. **There is no automatic model or provider fallback**. It never enables paid billing. A paid project may still incur charges, and there is no aggregate spend cap yet. Error messages distinguish temporary unavailability, connection failures and invalid access. Completed bid extraction stages are retained locally, but clicking Analyze bids again starts a new analysis rather than resuming those stages.
 
 The Gemini adapter uses the official `google-genai` SDK with JSON-schema-constrained `generate_content` output, explicit finish-reason checks and Pydantic validation. Blocked, truncated or invalid output is not used. Requirements and bids are extracted independently; the matching call links facts to requirements. The backend rechecks citations, copied values, units, comparisons, pricing and eligibility. A located quote is not proof that its interpretation is correct.
 
@@ -52,13 +52,20 @@ The first draft is generated before the review tab. Review extracted requirement
 ## What works
 
 - Immutable PDF registration with SHA-256, page-numbered extraction and original-page evidence views. Exact word spans are highlighted only when found.
-- Exact normalized citation checks; no fuzzy automatic approval. Copied numeric/vendor values and units are checked; obvious inclusion/exclusion contradictions are flagged.
-- Separate scope (`included`, `excluded`, `qualified`, `not_mentioned`) and compliance (`meets`, `deviates`, `unknown`, `not_applicable`). Numeric thresholds support compatible A/kA, V/kV, months/years and days/weeks conversions.
+- Exact normalized citation checks; no fuzzy automatic approval. Copied values must appear in the cited quote as whole tokens, but equivalent number formats verify (`10400000.00` = `1,04,00,000.00` = `1.04 crore`; `50` never matches `150`). Units/currency must be in the quote, its cited heading, or the header row of the same extracted table. Negated statements ("designed to UL 891 but not listed"), exclusion wording, tax basis and schedule anchors are checked against the quote.
+- Requirement-guided extraction: each fact names the generated requirement IDs it answers; one coverage re-read targets uncovered IDs. Cells record *why* evidence is absent: `explicit_silence` (the bid says it states nothing), `not_found_after_recheck`, or `not_extracted` — none of these is an exclusion.
+- Separate scope (`included`, `excluded`, `qualified`, `not_mentioned`) and compliance (`meets`, `deviates`, `unknown`, `not_applicable`). Numeric thresholds convert A/kA, V/kV, Hz/kHz, percent, hours/minutes, months/years and days/weeks; counts (sections, kits, lineups, ways) never convert into each other. Working days and a different schedule anchor (e.g. "after approved drawings" vs "from purchase order") stay qualified/unknown. Text requirements compare codes (IP42 vs IP54, RTU vs TCP); paraphrases stay unknown.
+- Offer basis: optional alternates, conditional offers and allowances are never treated as the base offer; superseded evidence is kept on the cell when a verified precedence clause supports it.
+- Prices by role: stated ex-tax package total is the base; tax-inclusive totals, superseded totals, conflicting stated totals and an independently calculated qty × unit-price line sum are preserved as separate branches. Foreign-currency bids need an approved FX rate (with provenance); unelected discounts and expedite options are listed, not applied. Quotation expiry is checked against the evaluation date.
+- Every bid's price has a plain-language state: **verified** (a stated total passed every check), **needs confirmation**, **confirmed by reviewer** or **no price found**. Needs confirmation covers two cases. In the first, the amount was found on its page with its currency but a label check failed, for example the quote does not say whether it includes tax; the amount is shown with the reason, not hidden. In the second, the bid states no total, and BidLevel adds up its own price lines and shows the formula, e.g. `2 × INR 79,20,000 + INR 5,40,000`. Per-unit wording ("per set") is multiplied only by a stated quantity. Lots in two currencies are combined only at an approved FX rate. A needs-confirmation price never ranks. The reviewer ticks *Confirm* in the review tab; the name, note and source facts go into the inputs and audit log. A confirmed amount that matches no extracted amount stays flagged. A verified total is never overridden by a confirmation. Each run and benchmark reports the price-verification rate (`price_states`) as a regression metric.
+- Owner estimates are mapped to generated requirement IDs and charged once per bid; an evidenced included allowance must be confirmed by the reviewer before it offsets the estimate. Estimates never apply to cells whose evidence was simply not extracted, and no estimate is invented.
+- Image-only pages (after ignoring repeated headers/footers) are flagged. Only the requirements whose governing terms a readable page says are on that unread page become unknown; other evidence is not downgraded and no unread text is claimed.
+- Eligibility is three-state: `eligible`, `ineligible` (a verified must-have deviation) or `unresolved` (must-have unknown, unread governing terms, or expired validity).
 - Decimal adjustment ledger, net allowance replacement, shared economic groups to avoid duplicate charges, and explicit unpriced gaps.
 - Preferred, provisional or withheld decisions. Must-have deviations exclude a bid; incomplete costs prevent a definitive winner. User estimates produce conditional scenarios.
 - Review adjustments, criticality and classifications; audit before/after state; deterministic recalculation and fresh exports with a new report version. Evidence problems remain visible after manual overrides.
 - Excel snapshot with Summary, Grid, Evidence, Adjustments, Clarifications and Run/Audit; matching JSON; question drafts. No emails, orders or award actions are sent.
-- Local MCP server with six independently discoverable tools and structured results. Incoming evidence is rechecked against registered source bytes; client verification flags are rejected.
+- Local MCP server with seven independently discoverable tools, PDF-byte upload and structured results. Incoming evidence is rechecked against registered source bytes; client verification flags are rejected.
 
 The evidence readiness score is the mean of (a) source/value checks passed and (b) resolved, issue-free matrix cells. It is explicitly **uncalibrated**, not a probability of correctness, and never overrides decision blockers.
 
@@ -84,21 +91,27 @@ All sample names, prices and documents are made up. `data/demo/PROVENANCE.txt` d
 ## MCP
 
 ```powershell
-.\.venv\Scripts\python.exe -m bidlevel.cli register data/demo/project-spec.pdf --input-root data/demo
 .\.venv\Scripts\python.exe -m bidlevel.cli serve
 ```
 
-Register bid PDFs similarly and use the returned document IDs. Registration only accepts a file resolving inside the explicitly selected input root. The local server stores registered PDFs in `.bidlevel/documents` and versioned reports in `.bidlevel/runs`. This is a single-user localhost prototype, not an authenticated hosted service.
+The server stays **local stdio**; no online hosting or public endpoint is needed. A caller sends file contents through the custom `upload_document` MCP tool, gets document IDs back, then calls `analyze_package`. The caller never needs access to the server's document directory, and the server never opens a caller-supplied source path.
+
+Upload contract (one file per call): `filename` is a basename such as `vendor-a.pdf`; `pdf_base64` is standard base64 of the raw PDF bytes; `expected_sha256` is the lowercase SHA-256 digest of those bytes. The **host application**, not an LLM, encodes the file and calculates its hash. The server validates the name, encoding, size, checksum and PDF parser results before registering it. The receipt contains `document_id`, `filename`, `sha256`, `size_bytes`, `page_count` and extraction issues.
+
+MCP upload limits are **4 MiB per PDF and 100 pages**; larger-file chunking is future work. The existing Streamlit/direct-CLI ingest limit remains 20 MB. Base64 adds transport overhead but is not stored in the call trace. No model API calls are made during upload.
+
+The server's `BIDLEVEL_STORE` determines where it stores received documents and reports. The default configured store uses `.bidlevel/documents` and `.bidlevel/runs`. This is a single-user local prototype, not an authenticated hosted service. CLI registration remains an alternative for files already on the server: `python -m bidlevel.cli register path/to/file.pdf --input-root path/to/input-folder`; it is no longer required for the simulator.
 
 Tools:
 
 | Tool | Contract |
 | --- | --- |
+| `upload_document` | Filename + base64 PDF bytes + expected SHA-256 → registered document receipt. No model calls or source-path access. |
 | `sample_comparison` | Explicit fictional fixture run; no key needed. |
 | `extract_scope` | Registered spec ID → source-cited requirements; selected provider's key needed. |
 | `extract_bid` | Registered bid ID + bid ID → independent extraction; selected provider's key needed. |
 | `analyze_package` | Spec ID + 2–8 bid document IDs + comparison inputs → live full report (Gemini by default). |
-| `level_bids` | Typed scope, bid extractions, evidence matches and inputs → revalidated report. |
+| `level_bids` | Typed scope, bid extractions, evidence matches and inputs → revalidated report. Optional `source_mode` labels caller-declared demo/live extraction provenance; this tool makes no model calls. |
 | `draft_clarifications` | Revalidate a report and return question drafts; never send them. |
 
 Example host configuration; replace the absolute paths with your checkout location:
@@ -120,6 +133,39 @@ If a host ignores `cwd`, start from the checkout or install the package editable
 
 ## Verification
 
+### Simulate an Amber-like caller
+
+This is a **scripted MCP client, not Kaya's Amber and not an LLM planner**. It demonstrates the integration boundary by launching a separate MCP server, discovering tools, delegating comparison, validating the structured result, requesting clarification drafts and handing uncertain results to a person. It never sends supplier messages or awards a contract.
+
+No-cost fictional sample, independent of Streamlit:
+
+```powershell
+.\.venv\Scripts\python.exe -X utf8 -m bidlevel.amber --sample
+.\.venv\Scripts\python.exe -X utf8 -m bidlevel.amber --sample --unpriced-warranty
+```
+
+Both sample runs **send all four actual PDF files through `upload_document` first**. The client links disclosed fixture extractions to the returned IDs, then calls `level_bids` and `draft_clarifications`. The second shows an unknown warranty cost causing a withheld candidate and human handoff. These are real PDF transfers and MCP connections with fixture extraction, not live model accuracy tests. `sample_comparison` remains available as a separate convenience tool but is not used by this transfer simulation.
+
+To test sending your own PDFs without consuming Gemini quota:
+
+```powershell
+.\.venv\Scripts\python.exe -X utf8 -m bidlevel.amber --upload-only --spec data/demo/project-spec.pdf --bids data/demo/voltedge.pdf data/demo/shaktiman.pdf
+```
+
+This mode stops after verifying the server's upload receipts. It does not analyze bids or make AI calls. Optional `--server-store path/to/empty-server-folder` makes the server use an isolated storage directory; the simulator does not read or write that directory itself.
+
+Live PDF analysis through MCP (uses the configured Gemini/API quota):
+
+```powershell
+.\.venv\Scripts\python.exe -X utf8 -m bidlevel.amber --live --spec data/demo/project-spec.pdf --bids data/demo/voltedge.pdf data/demo/shaktiman.pdf data/demo/northstar.pdf
+```
+
+Replace those paths with the PDFs to test. Run sample mode first if generated sample PDFs do not exist. Live mode reads the caller's PDF bytes, sends them over MCP, validates returned receipts and calls `analyze_package` with those IDs. Only the server registers/parses the uploaded bytes. Use `--confirm-basis` only after checking matching currency, quantity, tax and freight terms; alternatively pass reviewed `ComparisonInputs` JSON via `--inputs`. No missing costs are invented, and a withheld result is valid.
+
+The simulator writes `upload-receipts.json`, `report.json`, `leveling.xlsx`, `handoff.json` and `mcp-trace.json` into a new run-specific subfolder under `prototype-artifacts/amber/`, so a failed run cannot be mistaken for an earlier successful report. Upload-only runs write just the receipts and trace. It prints the transfer/tool-call sequence and human-review decision for the demo video. The output folder is gitignored. The trace contains no API keys or base64 file bodies; the returned report naturally contains source text it cites.
+
+### Automated tests
+
 ```powershell
 .\.venv\Scripts\python.exe -m pip install "pytest==9.2.0"
 .\.venv\Scripts\python.exe -m pytest -q
@@ -128,10 +174,22 @@ If a host ignores `cwd`, start from the checkout or install the package editable
 
 Windows UI/MCP tests need local socket and subprocess access. If a restrictive sandbox blocks socketpair creation, run the same commands in a normal local terminal. Do not change production logic to bypass socket restrictions.
 
-Tests cover price reversals, missing costs, allowance net deltas, overlap de-duplication, wrong values and negation, technical noncompliance, unread evidence, forged IDs/verification fields, 1/9 rejection and 8-bid handling, workbook consistency, and Streamlit state transitions. These are implementation checks, not a measured real-world accuracy claim.
+`tests/test_regressions.py` reproduces each failure seen in the original four-bid stress-test export with synthetic documents checked by the real verifier. Tests also cover price reversals, missing costs, allowance net deltas, overlap de-duplication, wrong values and negation, technical noncompliance, unread evidence, forged IDs/verification fields, 1/9 rejection and 8-bid handling, workbook consistency, and Streamlit state transitions. These are implementation checks, not a measured real-world accuracy claim.
+
+### Four-bid benchmark (evaluation harness only)
+
+```powershell
+.\.venv\Scripts\python.exe scripts/run_benchmark.py --label run1
+.\.venv\Scripts\python.exe scripts/run_benchmark.py --from-report output/benchmark/run1-initial.json --label relevel
+.\.venv\Scripts\python.exe scripts/score_benchmark.py output/benchmark/run1-reviewed.json --rows
+```
+
+The harness maps generated requirement IDs to the answer key by quote similarity and bids by SHA-256, then scores all 128 cells, prices and the decision. Production code and prompts never read the answer key. The "reviewed" pass applies the owner's estimate table, FX rate and only those allowance confirmations that the bid's own evidence supports, as a reviewer would.
+
+A second, unseen package with a different equipment domain is generated by `scripts/create_edge_package.py` into `output/pdf/heron-six-bidder-edge-suite/`. It has 6 bidders, 24 requirements, 144 cells and 34 documented edge cases (spec amendment, EUR/INR lots, kW vs kVA, unsigned draft revision, per-set pricing, rounding line, scanned datasheet, prompt injection, derived validity dates). Score an exported report with `scripts/score_benchmark.py <report.json> --package output/pdf/heron-six-bidder-edge-suite --rows`. Its expected decision is a recommendation (Alder), so it also tests over-conservative withholding. Birch (EUR/INR lots) and Elm (per-set price) state no package total; they reach the ranking only after an approved EUR rate and a reviewer price confirmation.
 
 ## Current limits
 
-No OCR; image-heavy/mixed PDFs are conservatively flagged. No attachment/revision bundles, certified technical interpretation, vendor identity validation, independent second-pass extraction, aggregate API budget, automatic partial-run resume, authenticated multi-user deployment or calibrated probability. Completed live extraction stages are retained locally after failures, but retries start a new analysis; extraction caching/resume remains future work. Explanations and clarification questions use deterministic templates.
+No OCR: governing terms on image-only pages stay unresolved (flagged `qualified/unknown`), never read or guessed. No business-day calendars (working days are not converted), no automatic election of alternates or discounts, no fuzzy text-equivalence. Live extraction varies between runs; the deterministic checks reject wrong values but a missed or mis-linked fact can still leave a cell unknown. No attachment/revision bundles, certified technical interpretation, vendor identity validation, independent second-pass extraction, aggregate API budget, automatic partial-run resume, authenticated multi-user deployment or calibrated probability. Completed live extraction stages are retained locally after failures, but retries start a new analysis; extraction caching/resume remains future work. Explanations and clarification questions use deterministic templates.
 
 This prototype supports the main workflow, not every requirement in the full revised PDFs. Next: validate live provider responses with a key, independent annotated bids, stricter commercial reconciliation and quote validity, structured spec corrections, resumable extraction, OCR with provenance, and a procurement reviewer walkthrough.

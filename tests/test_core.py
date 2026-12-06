@@ -109,12 +109,17 @@ def test_unmatched_failed_evidence_is_still_a_blocker(sample):
 
 
 def test_unread_pages_prevent_clean_recommendation(sample):
+    from bidlevel.schemas import Page
     docs=[d.model_copy(deep=True) for d in sample.documents]
     doc=next(d for d in docs if d.id==sample.bids[1].document_id)
-    doc.issues.append("Page 4 unreadable")
+    doc.pages.append(Page(number=len(doc.pages)+1,text="",readable=False))
+    doc.issues.append(f"Page {len(doc.pages)} unreadable")
     r=build_report(docs,sample.scope,sample.bids,sample.matches,sample.inputs)
     assert r.decision.status=="withheld"
-    assert all(c.issues for c in r.matrix if c.bid_id=="shaktiman")
+    shaktiman=next(t for t in r.totals if t.bid_id=="shaktiman")
+    assert shaktiman.eligibility=="unresolved" and not shaktiman.eligible
+    # Independently verified readable evidence is not blanket-downgraded.
+    assert any(c.compliance_status=="meets" and not c.issues for c in r.matrix if c.bid_id=="shaktiman")
 
 
 def test_excel_snapshot_has_same_version_and_literal_text(sample):

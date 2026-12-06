@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import html
 import os
+from datetime import date
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
@@ -9,13 +10,15 @@ import pandas as pd
 import streamlit as st
 from dotenv import load_dotenv
 
-from bidlevel.engine import recalculate
+from bidlevel.engine import (PRICE_STATE_LABELS, allowance_suggestions, cost_bearing, price_confirmation_rows,
+                             recalculate)
 from bidlevel.evidence import page_image
 from bidlevel.export import workbook_bytes
 from bidlevel.ingest import Store
 from bidlevel.pipeline import analyze_registered, demo
 from bidlevel.provider import create_provider, default_model, configured_provider
-from bidlevel.schemas import AdjustmentInput, ComparisonInputs, Override
+from bidlevel.schemas import (AdjustmentInput, AllowanceConfirmation, ComparisonInputs, FxRate, OwnerEstimate,
+                              Override, PriceConfirmation)
 from bidlevel.verify import usable
 
 load_dotenv()
@@ -31,6 +34,7 @@ html,body,[class*="css"]{font-family:'DM Sans',sans-serif}
 [data-testid="stSidebar"] button{background:#eef5f8;border:1px solid #c4d3dc;color:#172c43!important}
 [data-testid="stSidebar"] button p{color:#172c43!important}
 [data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"] p{color:#172c43!important}
+[data-testid="stSidebar"] [data-testid="stAlert"] p{color:#172c43!important}
 .brand{font-size:28px;font-weight:700;letter-spacing:-1px;color:white}.brand span{color:#65d4b7}
 .eyebrow{font-size:11px;font-weight:700;letter-spacing:1.8px;color:#648090;text-transform:uppercase;margin-bottom:9px}
 .hero-title{font-size:34px;font-weight:700;letter-spacing:-1.2px;color:#172c43;margin:0 0 7px}
@@ -88,6 +92,12 @@ with st.sidebar:
             for p in sorted((Path(__file__).parent/"data/demo").glob("*.pdf")):
                 st.download_button(p.stem.replace("-"," ").title(),p.read_bytes(),file_name=p.name,mime="application/pdf",key=f"sample-{p.name}")
     else:
+        if st.button("Open latest completed analysis",width="stretch"):
+            try:
+                st.session_state.report=store.latest_live_report()
+                st.rerun()
+            except ValueError as exc:
+                st.error(str(exc))
         st.markdown("### New comparison")
         st.caption("Digital PDFs · one package · 2–8 bids")
         spec_file=st.file_uploader("Project specification",type="pdf",key="spec-upload")
@@ -102,6 +112,7 @@ with st.sidebar:
             st.link_button("Get a Gemini API key", "https://aistudio.google.com/apikey")
             st.caption("For zero-cost testing, use an eligible free-tier project/model without paid billing. Quotas apply; the app cannot detect your billing tier. Free-tier data may be used to improve Google's products.")
         currency=st.selectbox("Comparison currency",["INR","USD","EUR","GBP"])
+        eval_day=st.date_input("Evaluation date",date.today(),help="Quotation validity/expiry is judged on this date.")
         basis=st.checkbox("I confirm the same quantity, tax and freight basis",help="Check the uploaded terms first. Unresolved extracted commercial issues still require review.")
         st.caption(f"Live extraction sends PDF text to {'Google' if provider_name=='gemini' else 'Anthropic'}. Scanned pages are flagged; OCR is not included. No automatic provider/model fallback.")
         if st.button("Analyze bids",type="primary",width="stretch",disabled=not(spec_file and 2<=len(bid_files)<=8)):
@@ -112,14 +123,17 @@ with st.sidebar:
                     def progress(message):
                         status.update(label=message)
                         st.write(message)
-                    new_report=analyze_registered(spec_doc.id,[d.id for d in docs],ComparisonInputs(currency=currency,basis_confirmed=basis),provider,store,progress)
+                    new_report=analyze_registered(spec_doc.id,[d.id for d in docs],ComparisonInputs(currency=currency,basis_confirmed=basis,evaluation_date=eval_day),provider,store,progress)
                     st.session_state.report=new_report
                     status.update(label="Comparison ready for review",state="complete",expanded=False)
                 st.rerun()
             except Exception as exc:
-                st.error(f"Analysis could not finish ({type(exc).__name__}). Completed extraction stages are retained locally. Check the model, API access and PDF text.")
                 # SDK errors can contain request details; expose only our safe validation errors.
-                if isinstance(exc,ValueError):st.caption(str(exc))
+                if isinstance(exc,ValueError):
+                    st.error(f"Analysis could not finish. {exc}")
+                else:
+                    st.error(f"Analysis could not finish ({type(exc).__name__}). Check the model, API access and PDF text.")
+                st.caption("Any completed bid extraction stages are saved locally. Selecting Analyze bids again starts a new analysis.")
     st.divider()
     st.caption("LOCAL PROTOTYPE · v0.1")
     st.caption("A reviewed comparison. Every decision keeps its assumptions and sources.")
@@ -164,10 +178,20 @@ with overview:
     st.write("")
     cards=st.columns(min(4,len(report.totals)))
     for i,t in enumerate(report.totals):
-        badge="MUST-HAVE DEVIATION" if not t.eligible else "UNPRICED SCOPE" if t.unpriced_gaps else "ESTIMATED SCENARIO" if t.scenario_total is not None else "COMPLETE" if t.complete_adjusted_total is not None else "NEEDS REVIEW"
-        color="red" if not t.eligible else "amber" if t.blockers else ""
+        badge=("MUST-HAVE DEVIATION" if t.eligibility=="ineligible" else "CONFIRM PRICE" if t.price_state=="needs_confirmation"
+               else "ELIGIBILITY UNRESOLVED" if t.eligibility=="unresolved"
+               else "UNPRICED SCOPE" if t.unpriced_gaps else "ESTIMATED SCENARIO" if t.scenario_total is not None
+               else "COMPLETE" if t.complete_adjusted_total is not None else "NEEDS REVIEW")
+        color="red" if t.eligibility=="ineligible" else "amber" if t.blockers or t.eligibility=="unresolved" else ""
+        native=f"Quoted {t.native_currency} {Decimal(t.native_base):,.2f}" if t.native_base is not None and t.native_currency!=t.currency else ""
+        branches=[b for b in t.price_branches if b.status in ("conflicting","line_sum","superseded","gross","needs_confirmation","calculated")]
+        extra=" · ".join(filter(None,[native,t.fx_note and "FX approved",
+                                      *[f"{'found, unconfirmed' if b.status in ('needs_confirmation','calculated') else b.status.replace('_',' ')}: {b.native_currency} {Decimal(b.native_amount):,.0f}" for b in branches]]))
+        state_color={"verified":"#1f7a5a","confirmed":"#1f5f8a","needs_confirmation":"#a86b00","missing":"#b3261e"}[t.price_state]
+        why=t.price_reason if len(t.price_reason)<=120 else t.price_reason[:117].rsplit(" ",1)[0]+"…"
+        price_line=f'<div style="margin:.35rem 0 .2rem;font-size:.82rem"><b style="color:{state_color}">{esc(PRICE_STATE_LABELS[t.price_state])}</b><br><span style="color:#5b6b7b">{esc(why)}</span></div>'
         with cards[i%len(cards)]:
-            st.markdown(f'<div class="vendor"><span class="pill {color}">{esc(badge)}</span><h3>{esc(t.vendor)}</h3><div class="label">{"Scenario total" if t.scenario_total is not None else "Known subtotal"}</div><div class="amount">{esc(money(t.known_subtotal,t.currency))}</div><div class="detail">Base {esc(money(t.base,t.currency))} &nbsp; + &nbsp; {esc(money(t.known_adjustments,t.currency))} adjustments<br>{esc(str(len(t.unpriced_gaps))+" unpriced gap(s)" if t.unpriced_gaps else "Amounts include only known adjustments")}</div></div>',unsafe_allow_html=True)
+            st.markdown(f'<div class="vendor"><span class="pill {color}">{esc(badge)}</span><h3>{esc(t.vendor)}</h3><div class="label">{"Scenario total" if t.scenario_total is not None else "Known subtotal"}</div><div class="amount">{esc(money(t.known_subtotal,t.currency))}</div>{price_line}<div class="detail">Base {esc(money(t.base,t.currency))} &nbsp; + &nbsp; {esc(money(t.known_adjustments,t.currency))} adjustments<br>{esc(str(len(t.unpriced_gaps))+" unpriced gap(s)" if t.unpriced_gaps else "Amounts include only known adjustments")}<br>{esc(extra)}</div></div>',unsafe_allow_html=True)
     st.markdown("#### Scope & compliance matrix")
     st.caption("Scope tells you what is offered. Compliance tells you whether it meets the specification.")
     st.dataframe(pd.DataFrame(matrix_rows()),hide_index=True,width="stretch")
@@ -178,6 +202,12 @@ with overview:
         if not issues:st.success("No unresolved comparison blockers. A person still makes the award decision.")
         for issue in issues[:12]:st.markdown(f"- {issue}")
         if len(issues)>12:st.caption(f"{len(issues)-12} more issues are included in the exported report.")
+        ai_notes=[(t.vendor,n) for t in report.totals for n in t.notes]
+        if ai_notes:
+            with st.expander(f"AI reviewer notes ({len(ai_notes)}) · unverified, not blocking"):
+                st.caption("Remarks the extraction model wrote about each bid. They are not checked against the source and do not affect the decision; "
+                           "anything that matters is checked separately from cited evidence above.")
+                for vendor,n in ai_notes:st.markdown(f"- **{esc(vendor)}**: {esc(n)}")
     with right:
         st.markdown("#### Questions to move this forward")
         for q in report.clarifications[:4]:
@@ -188,34 +218,94 @@ with overview:
 with review:
     st.write("")
     st.markdown("#### Review the assumptions, then recalculate")
-    st.caption("These edits update the ledger, decision and exports without new AI calls. Source quotes and original extraction remain unchanged.")
+    st.caption("These edits update the ledger, decision and exports without new AI calls. Source quotes and original extraction remain unchanged. Nothing here is filled in automatically: unknown costs stay unknown.")
     scope_by_id={s.id:s for s in report.scope}
     old_adj={(a.bid_id,a.scope_item_id):a for a in report.inputs.adjustments}
     edit_rows=[]
     for c in report.matrix:
-        if scope_by_id[c.scope_item_id].category in ("service","commercial") and c.scope_status!="included":
+        if cost_bearing(scope_by_id[c.scope_item_id]) and c.scope_status!="included":
             a=old_adj.get((c.bid_id,c.scope_item_id))
             edit_rows.append({"bid_id":c.bid_id,"scope_item_id":c.scope_item_id,"Supplier":totals[c.bid_id].vendor,
-                              "Scope":scope_by_id[c.scope_item_id].description,"Estimate":float(a.amount) if a else None,
+                              "Scope":f"{c.scope_item_id} · {scope_by_id[c.scope_item_id].description}","Status":c.scope_status,
+                              "Estimate":float(a.amount) if a else None,
                               "Included allowance":float(a.included_allowance) if a else 0.0,
                               "Economic group":a.pricing_group if a else c.scope_item_id,
                               "Reason":a.reason if a else ""})
+    suggestions=allowance_suggestions(report)
+    old_conf={(a.bid_id,tuple(a.fact_ids)):a for a in report.inputs.allowance_confirmations}
+    with st.expander("Generated requirement IDs (use these to map owner estimates)"):
+        st.dataframe(pd.DataFrame([{"ID":s.id,"Requirement":s.description,"Spec page":s.source.page_index,
+                                    "Cost-bearing":cost_bearing(s),"Must have":s.must_have,"Spec quote":s.source.quote} for s in report.scope]),
+                     hide_index=True,width="stretch")
     with st.form(f"review-{report.run_id}-{report.report_version}"):
-        actor=st.text_input("Reviewer",report.inputs.actor)
+        c1,c2=st.columns(2)
+        actor=c1.text_input("Reviewer",report.inputs.actor)
+        eval_date=c2.date_input("Evaluation date (quote validity is judged on this date)",report.inputs.evaluation_date or date.today())
         confirmed=st.checkbox("Common quantity, tax, freight and currency basis confirmed",value=report.inputs.basis_confirmed)
+        st.markdown("##### 1 · Owner-approved estimates")
+        st.caption("Enter only estimates the owner has approved. List the generated requirement IDs each estimate covers (e.g. `S-19, S-20` for one combined installation package). Each estimate is charged once per bid, only where that bid's evidence shows the scope excluded, qualified or explicitly not committed. Leave unknown costs out; they remain unpriced gaps.")
+        est_rows=[{"ID":e.id,"Label":e.label,"Requirement IDs":", ".join(e.scope_item_ids),"Amount":float(e.amount),
+                   "Approved by":e.approved_by,"Provenance":e.provenance} for e in report.inputs.owner_estimates]
+        estimates=st.data_editor(pd.DataFrame(est_rows,columns=["ID","Label","Requirement IDs","Amount","Approved by","Provenance"]),
+                                 num_rows="dynamic",hide_index=True,width="stretch",key=f"estimates-{report.report_version}",
+                                 column_config={"Amount":st.column_config.NumberColumn(f"Amount ({report.inputs.currency})",min_value=0,format="%.2f")})
+        st.markdown("##### 2 · Allowances already inside a bid's base price")
+        if suggestions:
+            st.caption("Found in supplier evidence; not applied until you confirm. Enter the owner-estimate ID it offsets (net = estimate − allowance). An estimate is withheld for a bid whose evidence shows an unconfirmed allowance.")
+            conf_rows=[]
+            for g in suggestions:
+                prior=old_conf.get((g["bid_id"],(g["fact_id"],)))
+                conf_rows.append({"bid_id":g["bid_id"],"fact_id":g["fact_id"],"Supplier":totals[g["bid_id"]].vendor,
+                                  "Requirements":", ".join(g["scope_item_ids"]),"Evidence":f"p{g['page']}: {g['quote'][:140]}",
+                                  "Allowance":float(prior.amount) if prior else (float(g["amount"]) if g["amount"] is not None else None),
+                                  "Offsets estimate ID":prior.estimate_id if prior else ""})
+            allowances=st.data_editor(pd.DataFrame(conf_rows),hide_index=True,width="stretch",key=f"allow-{report.report_version}",
+                                      disabled=["bid_id","fact_id","Supplier","Requirements","Evidence"],
+                                      column_config={"bid_id":None,"Allowance":st.column_config.NumberColumn(min_value=0,format="%.2f")})
+        else:
+            allowances=pd.DataFrame()
+            st.caption("No included allowances were found in verified supplier evidence.")
+        st.markdown("##### 3 · Approved exchange rates")
+        lot_currencies={f.unit.upper() for b in report.bids for f in b.facts
+                        if f.kind=="price" and report.checks[f.id].amount_valid and f.unit.upper() in ("INR","USD","EUR","GBP")}
+        foreign=sorted(({t.native_currency for t in report.totals if t.native_currency} | lot_currencies) - {report.inputs.currency})
+        st.caption(("Bids quoted in " + ", ".join(foreign) + " stay out of the ranking until an approved rate is entered. " if foreign else "")
+                   + "Rates are owner inputs with provenance, never inferred from markets or supplier text.")
+        fx_rows=[{"From":r.from_currency,"To":r.to_currency,"Rate":float(r.rate),"Approved by":r.approved_by,"Provenance":r.provenance}
+                 for r in report.inputs.fx_rates] or [{"From":c,"To":report.inputs.currency,"Rate":None,"Approved by":"","Provenance":""} for c in foreign]
+        fx=st.data_editor(pd.DataFrame(fx_rows,columns=["From","To","Rate","Approved by","Provenance"]).astype({"Rate":"float64"}),num_rows="dynamic",hide_index=True,
+                          width="stretch",key=f"fx-{report.report_version}",
+                          column_config={"Rate":st.column_config.NumberColumn(min_value=0,format="%.4f")})
+        st.markdown("##### 4 · Confirm prices the checks could not verify")
+        price_rows=price_confirmation_rows(report)
+        if price_rows:
+            st.caption("An amount was found in the bid, but a label is unclear (for example the tax basis) or the bid states no total and BidLevel added up its price lines. "
+                       "These bids never rank until you tick Confirm. Check the amount against the quote first; your name and note are kept in the audit log. "
+                       "Bids priced in separate currency lots need an approved rate (section 3) before a combined total appears here.")
+            prices=st.data_editor(pd.DataFrame(price_rows).astype({"Amount":"float64","Confirm":"bool"}),hide_index=True,width="stretch",column_order=["Supplier","Amount","Currency","Confirm","Note","Status","Why"],key=f"prices-{report.report_version}",
+                                  disabled=["bid_id","fact_ids","Supplier","Status","Why"],
+                                  column_config={"bid_id":None,"fact_ids":None,"Why":st.column_config.TextColumn(width="large"),
+                                                 "Amount":st.column_config.NumberColumn(min_value=0,format="%.2f"),
+                                                 "Currency":st.column_config.SelectboxColumn(options=["INR","USD","EUR","GBP"]),
+                                                 "Confirm":st.column_config.CheckboxColumn(),
+                                                 "Note":st.column_config.TextColumn("Note (what you checked)")})
+        else:
+            prices=pd.DataFrame()
+            st.caption("Every bid's price was verified from its own stated total, or no price was found to confirm.")
+        st.markdown("##### 5 · Per-cell estimates (optional)")
         if edit_rows:
             edited=st.data_editor(pd.DataFrame(edit_rows),hide_index=True,width="stretch",
-                                  disabled=["bid_id","scope_item_id","Supplier","Scope"],
+                                  disabled=["bid_id","scope_item_id","Supplier","Scope","Status"],
                                   column_config={"bid_id":None,"scope_item_id":None,"Estimate":st.column_config.NumberColumn(f"Estimate ({report.inputs.currency})",min_value=0,format="%.2f"),
                                                  "Included allowance":st.column_config.NumberColumn("Already in base",min_value=0,format="%.2f")},key=f"costs-{report.report_version}")
-            st.caption("Leave Estimate blank for unknown costs. Shared economic groups are charged once; use the same combined estimate on linked rows. An included allowance is subtracted from the replacement estimate.")
+            st.caption("For one-off estimates not covered above. Leave Estimate blank for unknown costs. Shared economic groups are charged once; use the same combined estimate on linked rows.")
         else:
             edited=pd.DataFrame()
-            st.info("No missing or qualified service/commercial scope to price.")
-        with st.expander("Requirement criticality"):
-            criticality=st.data_editor(pd.DataFrame([{"ID":s.id,"Requirement":s.description,"Must have":s.must_have} for s in report.scope]),
+            st.info("No missing, excluded or qualified cost-bearing scope to price.")
+        with st.expander("Requirement criticality and cost relevance"):
+            criticality=st.data_editor(pd.DataFrame([{"ID":s.id,"Requirement":s.description,"Must have":s.must_have,"Cost-bearing":cost_bearing(s)} for s in report.scope]),
                                        hide_index=True,width="stretch",disabled=["ID","Requirement"],key=f"criticality-{report.report_version}")
-            criticality_reason=st.text_input("Reason if changing a must-have flag",help="Changing this policy is audited. It does not change a supplier's offered value.")
+            criticality_reason=st.text_input("Reason if changing a must-have or cost-bearing flag",help="Changing this policy is audited. It does not change a supplier's offered value.")
         with st.expander("Correct a scope/compliance classification"):
             st.caption("A human correction is logged; failed evidence and unread-page blockers remain visible. This is not an automatic waiver.")
             edit_options=[f"{c.bid_id} / {c.scope_item_id}" for c in report.matrix]
@@ -226,22 +316,63 @@ with review:
         submitted=st.form_submit_button("Apply review & recalculate",type="primary")
     if submitted:
         try:
+            filled=lambda v: v is not None and not (isinstance(v,float) and pd.isna(v)) and str(v).strip()!=""
             adjustment_inputs=[]
             for row in edited.to_dict("records"):
-                if pd.notna(row["Estimate"]):
+                if filled(row["Estimate"]):
                     adjustment_inputs.append(AdjustmentInput(bid_id=row["bid_id"],scope_item_id=row["scope_item_id"],amount=Decimal(str(row["Estimate"])),
                                                              included_allowance=Decimal(str(row["Included allowance"] or 0)),
                                                              pricing_group=row["Economic group"],reason=row["Reason"]))
+            owner_estimates=[]
+            for i,row in enumerate(estimates.to_dict("records"),1):
+                if not any(filled(row.get(k)) for k in ("Label","Requirement IDs","Amount")):
+                    continue
+                if not filled(row.get("Amount")):
+                    raise ValueError(f"Owner estimate row {i}: leave unknown costs out instead of entering a blank amount.")
+                ids=[x.strip() for x in str(row["Requirement IDs"] or "").replace(";",",").split(",") if x.strip()]
+                owner_estimates.append(OwnerEstimate(id=str(row["ID"]).strip() if filled(row.get("ID")) else f"EST-{i}",
+                                                     label=str(row["Label"] or f"Estimate {i}"),scope_item_ids=ids,
+                                                     amount=Decimal(str(row["Amount"])),currency=report.inputs.currency,
+                                                     approved_by=str(row["Approved by"] or "").strip() or actor,
+                                                     provenance=str(row["Provenance"] or "").strip() or "Entered in review flow"))
+            confirmations=[]
+            for row in allowances.to_dict("records"):
+                if filled(row.get("Offsets estimate ID")):
+                    if not filled(row.get("Allowance")):
+                        raise ValueError(f"{row['fact_id']}: enter the allowance amount you are confirming.")
+                    confirmations.append(AllowanceConfirmation(bid_id=row["bid_id"],estimate_id=str(row["Offsets estimate ID"]).strip(),
+                                                               amount=Decimal(str(row["Allowance"])),fact_ids=[row["fact_id"]],
+                                                               reason=f"Confirmed by {actor} from evidence {row['fact_id']}"))
+            rates=[]
+            for row in fx.to_dict("records"):
+                if filled(row.get("Rate")):
+                    rates.append(FxRate(from_currency=row["From"],to_currency=row["To"],rate=Decimal(str(row["Rate"])),
+                                        approved_by=str(row["Approved by"] or "").strip() or actor,
+                                        provenance=str(row["Provenance"] or "").strip() or "Entered in review flow"))
+            price_confirmations=[]
+            for row in prices.to_dict("records"):
+                if row.get("Confirm")==True:  # numpy bools and blanks
+                    if not filled(row.get("Amount")):
+                        raise ValueError(f"{row['Supplier']}: enter the price you are confirming.")
+                    price_confirmations.append(PriceConfirmation(bid_id=row["bid_id"],amount=Decimal(str(row["Amount"])),currency=row["Currency"],
+                                                                 fact_ids=[x for x in str(row.get("fact_ids") or "").split(",") if x],
+                                                                 confirmed_by=actor,
+                                                                 reason=str(row.get("Note") or "").strip() or "Checked against the quote in review"))
             overrides=list(report.inputs.overrides)
             if selected!="No correction":
                 bid_id,scope_id=selected.split(" / ")
                 overrides=[o for o in overrides if (o.bid_id,o.scope_item_id)!=(bid_id,scope_id)]
                 overrides.append(Override(bid_id=bid_id,scope_item_id=scope_id,scope_status=override_scope,compliance_status=override_compliance,reason=override_reason))
-            musts={r["ID"]:bool(r["Must have"]) for r in criticality.to_dict("records")}
-            changed=any(musts[s.id]!=s.must_have for s in report.scope)
-            if changed and len(criticality_reason.strip())<3:raise ValueError("Add a reason for changing requirement criticality.")
-            scope=[s.model_copy(update={"must_have":musts[s.id]}) for s in report.scope]
-            inputs=ComparisonInputs(currency=report.inputs.currency,basis_confirmed=confirmed,actor=actor,adjustments=adjustment_inputs,overrides=overrides)
+            records=criticality.to_dict("records")
+            musts={r["ID"]:bool(r["Must have"]) for r in records}
+            costs={r["ID"]:bool(r["Cost-bearing"]) for r in records}
+            changed=any(musts[s.id]!=s.must_have or costs[s.id]!=cost_bearing(s) for s in report.scope)
+            if changed and len(criticality_reason.strip())<3:raise ValueError("Add a reason for changing requirement criticality or cost relevance.")
+            scope=[s.model_copy(update={"must_have":musts[s.id],"cost_bearing":costs[s.id] if costs[s.id]!=cost_bearing(s) else s.cost_bearing}) for s in report.scope]
+            inputs=report.inputs.model_copy(update=dict(basis_confirmed=confirmed,actor=actor,adjustments=adjustment_inputs,overrides=overrides,
+                                                        owner_estimates=owner_estimates,allowance_confirmations=confirmations,
+                                                        fx_rates=rates,price_confirmations=price_confirmations,evaluation_date=eval_date))
+            inputs=ComparisonInputs.model_validate(inputs.model_dump())
             revised=recalculate(report,inputs,scope)
             if changed:revised.audit_events[-1].after["criticality_reason"]=criticality_reason
             store.save(revised)
@@ -290,4 +421,4 @@ with exports:
     st.markdown("#### Document coverage")
     st.dataframe(pd.DataFrame([{"Document":d.name,"Pages":len(d.pages),"Extractable pages":sum(p.readable for p in d.pages),
                                 "Warnings":"; ".join(d.issues) or "Text extracted; completeness still needs evaluation","SHA-256":d.sha256} for d in report.documents]),hide_index=True,width="stretch")
-    st.caption("Prototype limits: no OCR, automatic FX conversion, revision bundles, automatic waiver approval, independent second extraction or calibrated probabilities. Live model interpretation requires review. Fixture results are not accuracy benchmarks.")
+    st.caption("Prototype limits: no OCR (image-only pages are flagged, never read), FX only from reviewer-approved rates, no business-day calendars, no automatic waiver approval or alternate election, no calibrated probabilities. Live model interpretation requires review. Fixture results are not accuracy benchmarks.")

@@ -19,7 +19,8 @@
         "filename": "project-spec.pdf",
         "page_index": 1,
         "quote": "Switchgear shall have a short-circuit rating of at least 65 kA."
-      }
+      },
+      "cost_bearing": null
     },
     {
       "id": "S-02",
@@ -34,7 +35,8 @@
         "filename": "project-spec.pdf",
         "page_index": 1,
         "quote": "Supplier shall deliver the equipment to site."
-      }
+      },
+      "cost_bearing": null
     },
     {
       "id": "S-03",
@@ -49,7 +51,8 @@
         "filename": "project-spec.pdf",
         "page_index": 1,
         "quote": "Supplier shall install the switchgear."
-      }
+      },
+      "cost_bearing": null
     },
     {
       "id": "S-04",
@@ -64,7 +67,8 @@
         "filename": "project-spec.pdf",
         "page_index": 1,
         "quote": "Supplier shall perform testing and commissioning."
-      }
+      },
+      "cost_bearing": null
     },
     {
       "id": "S-05",
@@ -79,7 +83,8 @@
         "filename": "project-spec.pdf",
         "page_index": 1,
         "quote": "Supplier shall provide a warranty of at least 5 years."
-      }
+      },
+      "cost_bearing": true
     },
     {
       "id": "S-06",
@@ -94,7 +99,8 @@
         "filename": "project-spec.pdf",
         "page_index": 1,
         "quote": "Equipment shall arrive within 24 weeks from purchase order."
-      }
+      },
+      "cost_bearing": null
     }
   ],
   "bids": [
